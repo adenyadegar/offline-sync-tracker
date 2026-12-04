@@ -195,6 +195,23 @@ class CustomSubscription(Base):
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
 
+class HiddenSubscription(Base):
+    """A found repeating charge someone took off their list: not a subscription
+    to them (a bank fee, rent), or one they don't care to see.
+
+    Keyed by the merchant read loosely (``text_key``), so it stays off however
+    the bank spells it next time. Only found ones are hidden; one added by hand
+    is deleted instead.
+    """
+
+    __tablename__ = "hidden_subscriptions"
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class CreditScore(Base):
     """A credit score someone read off their bank or credit bureau app, and when."""
 

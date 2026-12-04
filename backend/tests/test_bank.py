@@ -668,6 +668,49 @@ def test_a_hand_added_subscription_replaces_the_detected_one(client, phone):
     assert [(s["merchant"], s["amount_cents"], s["source"]) for s in streams] == [("spotify", 1299, "manual")]
 
 
+def _found(client, headers=None):
+    return [s["merchant"] for s in client.get("/api/bank/subscriptions", headers=headers).json()["streams"]]
+
+
+def test_a_found_subscription_can_be_taken_off_the_list_and_put_back(client, plaid):
+    connect(client)
+    plaid.recurring = {"outflow_streams": [
+        {"merchant_name": "Netflix", "frequency": "MONTHLY", "is_active": True, "status": "MATURE",
+         "last_amount": {"amount": 15.49}, "last_date": "2026-10-12"},
+        {"merchant_name": "HTS*4471", "frequency": "MONTHLY", "is_active": True, "status": "MATURE",
+         "last_amount": {"amount": 10}, "last_date": "2026-10-20"},
+    ]}
+    assert _found(client) == ["Netflix", "HTS*4471"]
+
+    hidden = client.post("/api/bank/subscriptions/hide", json={"merchant": "HTS*4471"})
+    assert hidden.status_code == 200, hidden.text
+    assert hidden.json() == {"hidden": ["HTS*4471"]}
+    body = client.get("/api/bank/subscriptions").json()
+    assert [s["merchant"] for s in body["streams"]] == ["Netflix"]
+    assert body["monthly_total_cents"] == 1549
+    assert body["hidden"] == ["HTS*4471"]
+
+    # However the bank spells it next time, it stays off; doing it twice is harmless.
+    plaid.recurring["outflow_streams"][1]["merchant_name"] = "Hts 0099"
+    assert _found(client) == ["Netflix"]
+    assert client.post("/api/bank/subscriptions/hide", json={"merchant": "hts"}).json() == {"hidden": ["HTS*4471"]}
+    assert client.get("/api/bank/subscriptions", headers=auth(USER_B)).json()["hidden"] == []
+
+    # One added by hand under that name still shows: hiding is for found ones.
+    client.post("/api/bank/subscriptions/custom", json={
+        "name": "HTS", "amount_cents": 1000, "frequency": "monthly", "next_date": "2026-11-20"})
+    assert _found(client) == ["Netflix", "HTS"]
+
+    shown = client.post("/api/bank/subscriptions/unhide", json={"merchant": "HTS*4471"})
+    assert shown.json() == {"hidden": []}
+    assert sorted(_found(client)) == ["HTS", "Netflix"]  # the hand-added one still wins over the found one
+
+
+@pytest.mark.parametrize("merchant", ["", "1234", "x" * 201])
+def test_hiding_needs_a_name_to_go_by(client, merchant):
+    assert client.post("/api/bank/subscriptions/hide", json={"merchant": merchant}).status_code == 422
+
+
 @pytest.mark.parametrize("bad", [
     {"amount_cents": 0}, {"frequency": "daily"}, {"next_date": "2026-02-30"}, {"name": ""},
 ])

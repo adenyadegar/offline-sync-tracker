@@ -130,6 +130,11 @@ usual. The rules are in `backend/app/banking.py`:
   yourself and one to a friend can be described the same way.
 - **Subscriptions can be added by hand**, and replace a detected one with
   the same name. Their renewal date rolls forward by their frequency.
+- **A found subscription that isn't one** (a monthly bank fee, rent) can be
+  removed with its ×, with Undo for a few seconds. The server remembers it
+  by name read loosely, so it stays off however the bank spells it next,
+  and it's left out of renewal reminders and charge alerts. A note under
+  the list puts it back.
 - **Credit scores are entered by hand.** No bank or Plaid API offers a
   consumer's score (in Canada it's Equifax and TransUnion, with no consumer
   API), so the Wallet tab keeps a history of the ones you enter, next to card
@@ -252,7 +257,7 @@ python tools/check_all.py      # everything below, in order
 
 | Suite | Count | Covers |
 | --- | --- | --- |
-| `cd backend && pytest` | 138 | the protocol, every conflict path, idempotency, two-device stories, keeping accounts apart, bank import and reconnecting, webhooks, notifications, odd charges, budgets, the wallet's layout, and running under Vercel's telemetry |
+| `cd backend && pytest` | 143 | the protocol, every conflict path, idempotency, two-device stories, keeping accounts apart, bank import and reconnecting, webhooks, notifications, odd charges, budgets, the wallet's layout, and running under Vercel's telemetry |
 | `cd frontend && npm test` | 56 | the client engine: queueing, restart durability, lost responses, compaction (an undone delete included), resolution; spending pace, search, and matching cards to their expenses |
 | `python tools/smoke_test.py` | 34 | a real uvicorn process over HTTP: app shell, SPA fallback, SW and manifest headers, asset caching, push/pull |
 | `node tools/browser_check.mjs` | 34 | real Chromium: SW install, installability, offline cold start, conflict resolution end to end |

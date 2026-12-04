@@ -57,6 +57,8 @@ export interface Subscriptions {
   source: 'plaid' | 'history';
   streams: RecurringStream[];
   monthly_total_cents: number;
+  /** Found ones taken off the list, by name. Missing from answers cached before there was such a thing. */
+  hidden?: string[];
 }
 
 async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
@@ -205,6 +207,13 @@ export const addSubscription = (sub: NewSubscription) =>
 
 export const removeSubscription = (id: number) =>
   api<{ removed: number }>(`subscriptions/custom/${id}`, 'DELETE');
+
+/** Take a found subscription off the list (and out of reminders); a later spelling of the name stays off too. */
+export const hideSubscription = (merchant: string) =>
+  api<{ hidden: string[] }>('subscriptions/hide', 'POST', { merchant });
+
+export const unhideSubscription = (merchant: string) =>
+  api<{ hidden: string[] }>('subscriptions/unhide', 'POST', { merchant });
 
 /**
  * "The bank data changed": a bank was connected or removed, or a refresh

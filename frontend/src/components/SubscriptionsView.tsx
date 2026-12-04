@@ -4,18 +4,25 @@ import { useBankData } from '../hooks/useBankData';
 import {
   announceBankChange,
   fetchSubscriptions,
+  hideSubscription,
   removeSubscription,
   type RecurringStream,
   type Subscriptions,
+  unhideSubscription,
 } from '../lib/bank';
 import { formatMoney, formatMoneyWhole, todayISO } from '../lib/format';
 import { AddSubscription } from './AddSubscription';
 import { NotificationSettings } from './NotificationSettings';
+import { offerUndo } from './UndoBar';
 
 /**
  * Repeating charges, by when they next renew. The list comes from the server:
  * Plaid's recurring detection when the account has it, otherwise the ledger's
  * own history (the same merchant at a steady price and gap).
+ *
+ * Any of them can be removed. One added by hand is deleted; a found one is
+ * taken off the list (a bank fee or rent isn't a subscription), which the
+ * server remembers so it stays off, and can be put back.
  */
 
 const FREQUENCY: Record<string, string> = {
@@ -54,7 +61,27 @@ function bucketOf(days: number | null): string {
 
 const BUCKETS = ['Next 7 days', 'This month', 'Later', 'Date unknown'];
 
-function SubscriptionRow({ stream }: { stream: RecurringStream }) {
+const OFFLINE = 'Could not reach the server. Try again with a connection.';
+
+/** A name read loosely, as the server does: "HTS*4471" and "Hts" are the same. */
+const looseKey = (name: string) => name.toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+
+/** The list with a found one off it (or back on), and its total to match. */
+function withHidden(data: Subscriptions, name: string, hide: boolean, restore?: RecurringStream): Subscriptions {
+  const key = looseKey(name);
+  const isIt = (s: RecurringStream) => s.source !== 'manual' && looseKey(s.merchant) === key;
+  let streams = data.streams.filter((s) => !(hide && isIt(s)));
+  if (!hide && restore && !streams.includes(restore)) streams = [...streams, restore];
+  const hidden = (data.hidden ?? []).filter((n) => looseKey(n) !== key);
+  return {
+    ...data,
+    streams,
+    monthly_total_cents: streams.reduce((sum, s) => sum + s.monthly_cents, 0),
+    hidden: hide ? [...hidden, name].sort() : hidden,
+  };
+}
+
+function SubscriptionRow({ stream, onHide }: { stream: RecurringStream; onHide: () => void }) {
   const days = stream.next_date ? daysUntil(stream.next_date) : null;
   const name = stream.merchant || stream.category;
   return (
@@ -80,16 +107,18 @@ function SubscriptionRow({ stream }: { stream: RecurringStream }) {
           <small className="muted">last {shortDate(stream.last_date)}</small>
         )}
       </span>
-      {stream.id !== undefined && (
+      {(stream.id !== undefined || looseKey(stream.merchant) !== '') && (
         <button
           type="button"
           className="row-remove"
           aria-label={`Remove ${name}`}
           title="Remove"
           onClick={() => {
-            if (window.confirm(`Remove ${name} from your subscriptions?`)) {
-              void removeSubscription(stream.id!).then(announceBankChange).catch(() => {
-                window.alert('Could not reach the server. Try again with a connection.');
+            if (stream.id === undefined) {
+              onHide();
+            } else if (window.confirm(`Remove ${name} from your subscriptions?`)) {
+              void removeSubscription(stream.id).then(announceBankChange).catch(() => {
+                window.alert(OFFLINE);
               });
             }
           }}
@@ -102,8 +131,35 @@ function SubscriptionRow({ stream }: { stream: RecurringStream }) {
 }
 
 export function SubscriptionsView({ userId }: { userId: string }) {
-  const { data, loading } = useBankData<Subscriptions>('subscriptions', userId, fetchSubscriptions);
+  const { data, loading, update } = useBankData<Subscriptions>('subscriptions', userId, fetchSubscriptions);
   const [adding, setAdding] = useState(false);
+
+  // Both show at once and are undone if the server can't be reached. Putting
+  // one back from the note asks the server for it, since its details are gone.
+  const putBack = (name: string, stream?: RecurringStream) => {
+    update((current) => withHidden(current, name, false, stream));
+    unhideSubscription(name).then(
+      () => {
+        if (!stream) announceBankChange();
+      },
+      () => {
+        update((current) => withHidden(current, name, true));
+        window.alert(OFFLINE);
+      },
+    );
+  };
+
+  const hide = (stream: RecurringStream) => {
+    const name = stream.merchant;
+    update((current) => withHidden(current, name, true));
+    hideSubscription(name).then(
+      () => offerUndo(`Removed ${name}`, () => putBack(name, stream)),
+      () => {
+        update((current) => withHidden(current, name, false, stream));
+        window.alert(OFFLINE);
+      },
+    );
+  };
   const streams = [...(data?.streams ?? [])].sort((a, b) =>
     (a.next_date ?? '9999') < (b.next_date ?? '9999') ? -1 : 1,
   );
@@ -150,7 +206,11 @@ export function SubscriptionsView({ userId }: { userId: string }) {
           </h3>
           <ul className="card-list">
             {group.members.map((stream) => (
-              <SubscriptionRow key={`${stream.merchant}-${stream.frequency}`} stream={stream} />
+              <SubscriptionRow
+                key={`${stream.merchant}-${stream.frequency}-${stream.source}`}
+                stream={stream}
+                onHide={() => hide(stream)}
+              />
             ))}
           </ul>
         </section>
@@ -171,6 +231,21 @@ export function SubscriptionsView({ userId }: { userId: string }) {
           Ones you add yourself replace a found one with the same name.{' '}
           Renewal dates are predictions from past charges; monthly figures for weekly and yearly
           charges are averages.
+        </p>
+      )}
+
+      {data?.hidden && data.hidden.length > 0 && (
+        <p className="muted small footnote">
+          Taken off the list, and left out of reminders:{' '}
+          {data.hidden.map((name, i) => (
+            <span key={name}>
+              {i > 0 && ', '}
+              {name}{' '}
+              <button type="button" className="link" onClick={() => putBack(name)}>
+                Put back
+              </button>
+            </span>
+          ))}
         </p>
       )}
     </div>

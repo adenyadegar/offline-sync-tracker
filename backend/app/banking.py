@@ -48,6 +48,7 @@ from .models import (
     BankSeen,
     BankTransaction,
     CustomSubscription,
+    HiddenSubscription,
     Entry,
     EntryChange,
     TransferRule,
@@ -823,8 +824,8 @@ def subscription_streams(
     session: Session, user_id: str, plaid: PlaidClient | None, today: date | None = None
 ) -> tuple[str, list[dict[str, Any]]]:
     """(source, streams): Plaid's repeating charges when it has them, else the
-    ledger's, plus the ones added by hand - which win over a found one with the
-    same name. Biggest monthly cost first.
+    ledger's, less any taken off the list, plus the ones added by hand - which
+    win over a found one with the same name. Biggest monthly cost first.
 
     ``today`` is the person's own date, where they are; renewal dates roll
     forward to it. Defaults to the server's.
@@ -852,8 +853,11 @@ def subscription_streams(
     custom = session.execute(
         select(CustomSubscription).where(CustomSubscription.user_id == user_id)
     ).scalars().all()
-    yours = {text_key(sub.name) for sub in custom}
-    streams = [s for s in streams if text_key(s["merchant"]) not in yours]
+    hidden = set(
+        session.execute(select(HiddenSubscription.key).where(HiddenSubscription.user_id == user_id)).scalars()
+    )
+    left_out = hidden | {text_key(sub.name) for sub in custom}
+    streams = [s for s in streams if text_key(s["merchant"])[:80] not in left_out]
     streams += [custom_stream(sub, today) for sub in custom]
     streams.sort(key=lambda s: -s["monthly_cents"])
     return source, streams

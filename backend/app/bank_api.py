@@ -48,7 +48,16 @@ from .banking import (
     unseal,
 )
 from .db import get_session
-from .models import BankItem, BankSeen, BankTransaction, CustomSubscription, Entry, TransferRule, WalletLayout
+from .models import (
+    BankItem,
+    BankSeen,
+    BankTransaction,
+    CustomSubscription,
+    Entry,
+    HiddenSubscription,
+    TransferRule,
+    WalletLayout,
+)
 from .odd import find_odd
 from .plaid import PlaidClient, PlaidError, client_from_env
 from .schemas import Op
@@ -450,7 +459,47 @@ def subscriptions(
         "source": source,
         "streams": streams,
         "monthly_total_cents": sum(s["monthly_cents"] for s in streams),
+        "hidden": _hidden_names(session, user_id),
     }
+
+
+def _hidden_names(session: Session, user_id: str) -> list[str]:
+    rows = session.execute(
+        select(HiddenSubscription).where(HiddenSubscription.user_id == user_id).order_by(HiddenSubscription.name)
+    ).scalars()
+    return [row.name for row in rows]
+
+
+def _hidden_key(merchant: str) -> str:
+    key = text_key(merchant)[:80]
+    if not key:
+        raise HTTPException(status_code=422, detail="that name has no letters to go by")
+    return key
+
+
+# As long as a bank might spell it; kept to 80, like every name here.
+Merchant = Annotated[str, Body(embed=True, min_length=1, max_length=200)]
+
+
+@router.post("/subscriptions/hide")
+def hide_subscription(session: SessionDep, user_id: UserDep, merchant: Merchant) -> dict:
+    """Take a found repeating charge off the list, and out of renewal reminders, until it's shown again."""
+    key = _hidden_key(merchant)
+    if session.get(HiddenSubscription, (user_id, key)) is None:
+        session.add(HiddenSubscription(user_id=user_id, key=key, name=merchant.strip()[:80], created_at=utc_now()))
+        session.commit()
+    return {"hidden": _hidden_names(session, user_id)}
+
+
+@router.post("/subscriptions/unhide")
+def unhide_subscription(session: SessionDep, user_id: UserDep, merchant: Merchant) -> dict:
+    """Put a found repeating charge back on the list."""
+    key = _hidden_key(merchant)
+    session.execute(
+        delete(HiddenSubscription).where(HiddenSubscription.user_id == user_id, HiddenSubscription.key == key)
+    )
+    session.commit()
+    return {"hidden": _hidden_names(session, user_id)}
 
 
 @router.get("/money-in")
