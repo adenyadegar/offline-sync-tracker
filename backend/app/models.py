@@ -195,6 +195,23 @@ class CustomSubscription(Base):
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
 
+class HiddenSubscription(Base):
+    """A found repeating charge someone took off their list: not a subscription
+    to them (a bank fee, rent), or one they don't care to see.
+
+    Keyed by the merchant read loosely (``text_key``), so it stays off however
+    the bank spells it next time. Only found ones are hidden; one added by hand
+    is deleted instead.
+    """
+
+    __tablename__ = "hidden_subscriptions"
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class CreditScore(Base):
     """A credit score someone read off their bank or credit bureau app, and when."""
 
@@ -234,6 +251,21 @@ class NotifyPrefs(Base):
 
     user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     every_charge: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
+class WalletLayout(Base):
+    """How someone arranges their cards in the wallet: an order, and which are hidden.
+
+    Account ids are Plaid's. Hidden cards still count toward net worth; they're
+    just not in the stack.
+    """
+
+    __tablename__ = "wallet_layouts"
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    hidden: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
     updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
 

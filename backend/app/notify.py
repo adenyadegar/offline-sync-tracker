@@ -12,6 +12,9 @@ devices, and ``NotificationSent`` makes sure nothing is said twice.
 * **Every charge** - if they've turned it on (``NotifyPrefs``), each new bank
   charge as it arrives, pending ones included: the moment the card is used,
   as far as the bank lets anyone know.
+* **Odd charges** - a new charge much bigger than usual at that merchant, or
+  seemingly charged twice (see odd.py). Always, with notifications on: they
+  are rare, and the point is to hear about them.
 
 Needs ``VAPID_PUBLIC_KEY`` and ``VAPID_PRIVATE_KEY`` (a P-256 key pair,
 base64url; ``tools/make_vapid_keys.py`` makes one), and ``VAPID_SUBJECT``, a
@@ -33,9 +36,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .auth import UserDep
-from .banking import subscription_streams, text_key
+from .banking import entry_id_for, subscription_streams, text_key
 from .db import get_session
-from .models import NotificationSent, NotifyPrefs, PushSubscription
+from .models import Entry, NotificationSent, NotifyPrefs, PushSubscription
+from .odd import describe, find_odd
 from .plaid import client_from_env
 from .sync import utc_now
 
@@ -151,8 +155,10 @@ def wants_every_charge(session: Session, user_id: str) -> bool:
 def notify_charges(
     session: Session, user_id: str, charges: list[tuple[str, dict[str, Any], bool]]
 ) -> int:
-    """New bank charges worth a notification: one of this person's
-    subscriptions, or - if they asked for every charge - any new one.
+    """New bank charges worth a notification: an odd one (bigger than usual,
+    or seemingly charged twice), one of this person's subscriptions, or - if
+    they asked for every charge - any new one. One notification per charge,
+    whichever of those it is first.
 
     ``charges`` is (transaction id, entry fields, matched) for what an import
     just brought in; ``matched`` ones were typed in by hand already, so only a
@@ -164,13 +170,22 @@ def notify_charges(
     _source, streams = subscription_streams(session, user_id, None)
     known = {text_key(s["merchant"]): s for s in streams if s["merchant"]}
     every = wants_every_charge(session, user_id)
+    new_ids = {entry_id_for(tid) for tid, _fields, matched in charges if not matched}
+    entries = session.execute(
+        select(Entry).where(Entry.user_id == user_id, Entry.deleted.is_(False))
+    ).scalars()
+    odd = {o["entry_id"]: o for o in find_odd(list(entries), fresh_from, only=new_ids)} if new_ids else {}
     sent = 0
     for transaction_id, fields, matched in charges:
         if fields.get("occurred_on", "") < fresh_from:
             continue
         amount = _money(int(fields["amount_cents"]))
         stream = known.get(text_key(fields.get("merchant", "")))
-        if stream is not None:
+        flagged = None if matched else odd.get(entry_id_for(transaction_id))
+        if flagged is not None:
+            title, body = describe(flagged)
+            url = "/?tab=expenses"
+        elif stream is not None:
             title = f"{stream['merchant']} charged {amount}"
             body = fields.get("bank") or "Your subscription renewed."
             url = "/?tab=subscriptions"

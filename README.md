@@ -102,6 +102,12 @@ usual. The rules are in `backend/app/banking.py`:
 - A pending charge that posts keeps its entry, so edits carry over; an
   imported entry follows the bank's final amount (a tip, say). A pending
   charge that drops off deletes the imported entry, or unlinks a matched one.
+- A bank connected now brings in **two years** of history (Plaid fixes how
+  far back when a bank is connected, so a bank connected earlier has to be
+  disconnected and connected again to get it). Reconnecting gives every
+  transaction a new id; a charge that matches an expense already in the
+  ledger from that card (same label and amount, within 3 days) picks that
+  entry back up, edits and all, instead of adding it twice.
 - New transactions arrive by Plaid webhook (signature-checked), and the app
   asks for a check when it opens, every 3 minutes while it's open and in
   front, and on pull-to-refresh. When the ledger pulls in a charge the
@@ -124,6 +130,11 @@ usual. The rules are in `backend/app/banking.py`:
   yourself and one to a friend can be described the same way.
 - **Subscriptions can be added by hand**, and replace a detected one with
   the same name. Their renewal date rolls forward by their frequency.
+- **A found subscription that isn't one** (a monthly bank fee, rent) can be
+  removed with its ×, with Undo for a few seconds. The server remembers it
+  by name read loosely, so it stays off however the bank spells it next,
+  and it's left out of renewal reminders and charge alerts. A note under
+  the list puts it back.
 - **Credit scores are entered by hand.** No bank or Plaid API offers a
   consumer's score (in Canada it's Equifax and TransUnion, with no consumer
   API), so the Wallet tab keeps a history of the ones you enter, next to card
@@ -136,6 +147,12 @@ usual. The rules are in `backend/app/banking.py`:
   is sent once; a pending charge posting isn't news; devices that have gone
   away are forgotten. "Tomorrow" is worked out in the device's time zone,
   and renewal dates roll forward to that same date.
+- **Worth a look:** a new bank charge at least 2.5 times (and $20 more
+  than) what's usual at that merchant over the past year, or the same amount
+  twice at the same merchant on the same card and day, is listed at the top
+  of Expenses for two weeks and, with notifications on, announced. Only
+  bank charges are flagged; "Looks fine" is remembered on the device
+  (`backend/app/odd.py`).
 - **Budgets** are monthly limits per category, shown against spending on the
   Spending tab. Reaching 80% and going over each notify once a month,
   checked after every push and bank import.
@@ -153,6 +170,12 @@ usual. The rules are in `backend/app/banking.py`:
   spending, this month's top categories and its charges. The spending part
   comes from the ledger, matched by the `bank` label imported expenses carry
   (`/api/bank/balances` sends each account's label), so it works offline.
+  *Edit* on the Wallet puts cards in your own order and hides the ones not
+  worth seeing; that's saved to the account, so every device agrees, and
+  hidden cards still count toward net worth.
+- **Deleting an expense can be undone** for a few seconds. The delete is
+  queued straight away like any write; Undo queues a restore, and if neither
+  has left the device the two cancel out and nothing is sent.
 
 The app has four tabs: Expenses (the ledger, with search), Spending (each
 month by category and by card, plus its pace: the projected total, the daily
@@ -234,8 +257,8 @@ python tools/check_all.py      # everything below, in order
 
 | Suite | Count | Covers |
 | --- | --- | --- |
-| `cd backend && pytest` | 128 | the protocol, every conflict path, idempotency, two-device stories, keeping accounts apart, bank import, webhooks, notifications and budgets |
-| `cd frontend && npm test` | 50 | the client engine: queueing, restart durability, lost responses, compaction, resolution; spending pace, search, and matching cards to their expenses |
+| `cd backend && pytest` | 143 | the protocol, every conflict path, idempotency, two-device stories, keeping accounts apart, bank import and reconnecting, webhooks, notifications, odd charges, budgets, the wallet's layout, and running under Vercel's telemetry |
+| `cd frontend && npm test` | 56 | the client engine: queueing, restart durability, lost responses, compaction (an undone delete included), resolution; spending pace, search, and matching cards to their expenses |
 | `python tools/smoke_test.py` | 34 | a real uvicorn process over HTTP: app shell, SPA fallback, SW and manifest headers, asset caching, push/pull |
 | `node tools/browser_check.mjs` | 34 | real Chromium: SW install, installability, offline cold start, conflict resolution end to end |
 

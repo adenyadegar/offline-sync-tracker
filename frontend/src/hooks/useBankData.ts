@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { bankEvents, type CacheKind, readCache, writeCache } from '../lib/bank';
 
@@ -6,14 +6,29 @@ import { bankEvents, type CacheKind, readCache, writeCache } from '../lib/bank';
  * Something the bank side of the server knows (balances, subscriptions):
  * the last answer straight away, from this device, then a fresh one whenever
  * there's a connection and whenever bank data changes.
+ *
+ * `update` changes the answer here and in the device's copy, for a change
+ * that should show before the server's next answer does.
  */
 export function useBankData<T>(
   kind: CacheKind,
   userId: string,
   fetcher: () => Promise<T>,
-): { data: T | null; loading: boolean } {
+): { data: T | null; loading: boolean; update: (change: (current: T) => T) => void } {
   const [data, setData] = useState<T | null>(() => readCache<T>(kind, userId));
   const [loading, setLoading] = useState(true);
+
+  const update = useCallback(
+    (change: (current: T) => T) => {
+      setData((current) => {
+        if (current === null) return current;
+        const next = change(current);
+        writeCache(kind, userId, next);
+        return next;
+      });
+    },
+    [kind, userId],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -40,5 +55,5 @@ export function useBankData<T>(
     // fetcher is a module-level function; kind and userId pick the data.
   }, [kind, userId]);
 
-  return { data, loading };
+  return { data, loading, update };
 }

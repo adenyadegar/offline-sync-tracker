@@ -48,6 +48,7 @@ from .models import (
     BankSeen,
     BankTransaction,
     CustomSubscription,
+    HiddenSubscription,
     Entry,
     EntryChange,
     TransferRule,
@@ -169,7 +170,12 @@ def fields_for(txn: dict, label: str) -> dict[str, Any]:
 
 
 class _Candidates:
-    """Typed-in, unlinked, live entries, by amount, for one import run."""
+    """Unlinked, live entries an incoming bank charge might already be, for one import run.
+
+    Typed-in ones, by amount, for matching. And ones a bank brought in under an
+    earlier connection to it, by account label and amount: reconnecting a bank
+    gives every transaction a new id, so without this each would come in twice.
+    """
 
     def __init__(self, session: Session, user_id: str):
         linked = set(
@@ -181,16 +187,30 @@ class _Candidates:
             select(Entry).where(Entry.user_id == user_id, Entry.deleted.is_(False))
         ).scalars()
         self.by_amount: dict[int, list[Entry]] = {}
+        self.earlier: dict[tuple[str, int], list[Entry]] = {}
         for entry in rows:
             fields = entry.fields or {}
-            if entry.id in linked or fields.get("bank") or entry.id.startswith("plaid-"):
+            if entry.id in linked:
                 continue
-            self.by_amount.setdefault(int(fields.get("amount_cents", 0)), []).append(entry)
+            amount = int(fields.get("amount_cents", 0))
+            if fields.get("bank"):
+                self.earlier.setdefault((fields["bank"], amount), []).append(entry)
+            elif not entry.id.startswith("plaid-"):
+                self.by_amount.setdefault(amount, []).append(entry)
 
     def take(self, amount_cents: int, on: str) -> Entry | None:
+        """A typed-in expense this charge is, if there's one: same amount, within 3 days."""
+        return self._closest(self.by_amount.get(amount_cents, []), on)
+
+    def take_earlier(self, label: str, amount_cents: int, on: str) -> Entry | None:
+        """An expense this same charge became under an earlier connection to the bank."""
+        return self._closest(self.earlier.get((label, amount_cents), []), on)
+
+    @staticmethod
+    def _closest(entries: list[Entry], on: str) -> Entry | None:
         day = date.fromisoformat(on)
         best: tuple[int, Entry] | None = None
-        for entry in self.by_amount.get(amount_cents, []):
+        for entry in entries:
             try:
                 gap = abs((date.fromisoformat(entry.fields["occurred_on"]) - day).days)
             except (KeyError, ValueError):
@@ -199,7 +219,7 @@ class _Candidates:
                 best = (gap, entry)
         if best is None:
             return None
-        self.by_amount[amount_cents].remove(best[1])
+        entries.remove(best[1])
         return best[1]
 
 
@@ -368,7 +388,7 @@ def apply_page(
     """
     user_id = item.user_id
     now = utc_now()
-    counts = {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0}
+    counts = {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0, "relinked": 0}
     ops: list[Op] = []
     transfers = _Transfers(session, user_id)
     _remember_seen(session, item, upserts, removed_ids)
@@ -452,6 +472,18 @@ def apply_page(
             counts["transfers"] += 1
             continue
         fields = fields_for(txn, account_label(item, txn.get("account_id", "")))
+        earlier = candidates.take_earlier(fields["bank"], fields["amount_cents"], fields["occurred_on"])
+        if earlier is not None:
+            # The bank was reconnected: pick up the expense this charge already
+            # is, with whatever was changed on it since, rather than add it again.
+            link = BankTransaction(
+                user_id=user_id, transaction_id=tid, item_id=item.item_id, entry_id=earlier.id,
+                matched=not earlier.id.startswith("plaid-"), pending=bool(txn.get("pending")), at=now,
+            )
+            session.add(link)
+            links[tid] = link
+            counts["relinked"] += 1
+            continue
         match = candidates.take(fields["amount_cents"], fields["occurred_on"])
         if match is not None:
             link = BankTransaction(
@@ -594,7 +626,7 @@ def sync_item(
     transactions make no new entries, but pick up anything the import now does
     differently - a finer category, say.
     """
-    totals = {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0}
+    totals = {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0, "relinked": 0}
     candidates = _Candidates(session, item.user_id)
     access_token = unseal(item.access_token)
     cursor = None if from_start else item.cursor
@@ -792,8 +824,8 @@ def subscription_streams(
     session: Session, user_id: str, plaid: PlaidClient | None, today: date | None = None
 ) -> tuple[str, list[dict[str, Any]]]:
     """(source, streams): Plaid's repeating charges when it has them, else the
-    ledger's, plus the ones added by hand - which win over a found one with the
-    same name. Biggest monthly cost first.
+    ledger's, less any taken off the list, plus the ones added by hand - which
+    win over a found one with the same name. Biggest monthly cost first.
 
     ``today`` is the person's own date, where they are; renewal dates roll
     forward to it. Defaults to the server's.
@@ -821,8 +853,11 @@ def subscription_streams(
     custom = session.execute(
         select(CustomSubscription).where(CustomSubscription.user_id == user_id)
     ).scalars().all()
-    yours = {text_key(sub.name) for sub in custom}
-    streams = [s for s in streams if text_key(s["merchant"]) not in yours]
+    hidden = set(
+        session.execute(select(HiddenSubscription.key).where(HiddenSubscription.user_id == user_id)).scalars()
+    )
+    left_out = hidden | {text_key(sub.name) for sub in custom}
+    streams = [s for s in streams if text_key(s["merchant"])[:80] not in left_out]
     streams += [custom_stream(sub, today) for sub in custom]
     streams.sort(key=lambda s: -s["monthly_cents"])
     return source, streams

@@ -6,6 +6,7 @@ import type { LocalEntry } from '../lib/types';
 import { cardTheme } from '../lib/wallet';
 import { CategoryAvatar } from './CategoryAvatar';
 import { EntryForm } from './EntryForm';
+import { offerUndo } from './UndoBar';
 
 /** The log itself, grouped by the day the money was spent. */
 
@@ -93,7 +94,10 @@ function EntryRow({ entry }: { entry: LocalEntry }) {
       <button
         type="button"
         className="entry-delete"
-        onClick={() => void engine.deleteEntry(entry.id)}
+        onClick={() => {
+          void engine.deleteEntry(entry.id);
+          offerUndo(`Deleted ${title}`, () => engine.restoreEntry(entry.id));
+        }}
         aria-label="Delete entry"
         title="Delete"
       >

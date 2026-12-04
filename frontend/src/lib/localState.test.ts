@@ -97,14 +97,43 @@ describe('compactOps', () => {
     expect(keep[0]!.fields).toEqual({});
   });
 
-  it('turns a delete the user undid into a restore', () => {
+  it('turns a delete the user undid, then edited, into a plain edit', () => {
+    // The server never saw the delete, so a restore would only invite a
+    // conflict with edits from elsewhere; an update can merge with them.
     const ops = [
       op('e1', 'delete', {}, 2),
       op('e1', 'restore', { note: 'actually keep it' }, 2),
     ];
     const { keep } = compactOps(ops, makeOpId);
-    expect(keep[0]!.kind).toBe('restore');
+    expect(keep[0]!.kind).toBe('update');
     expect(keep[0]!.fields).toEqual({ note: 'actually keep it' });
+  });
+
+  it('sends nothing for a delete that was undone before it went out', () => {
+    const ops = [op('e1', 'delete', {}, 2), op('e1', 'restore', {}, 2)];
+    const { keep, remove, annihilated } = compactOps(ops, makeOpId);
+    expect(keep).toEqual([]);
+    expect(remove).toHaveLength(2);
+    expect(annihilated).toEqual([]); // the entry itself lives on, as the server has it
+  });
+
+  it('keeps a restore of something the server has deleted', () => {
+    const ops = [op('e1', 'restore', {}, 3), op('e1', 'update', { note: 'back' }, 3)];
+    const { keep } = compactOps(ops, makeOpId);
+    expect(keep[0]!.kind).toBe('restore');
+    expect(keep[0]!.fields).toEqual({ note: 'back' });
+  });
+
+  it('keeps edits made before a delete that was then undone', () => {
+    const ops = [
+      op('e1', 'update', { amount_cents: 500 }, 2),
+      op('e1', 'delete', {}, 2),
+      op('e1', 'restore', {}, 2),
+    ];
+    const { keep } = compactOps(ops, makeOpId);
+    expect(keep).toHaveLength(1);
+    expect(keep[0]!.kind).toBe('update');
+    expect(keep[0]!.fields).toEqual({ amount_cents: 500 });
   });
 
   it('keeps entries independent of each other', () => {

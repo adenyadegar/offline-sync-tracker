@@ -109,6 +109,20 @@ def test_a_new_charge_for_a_subscription_is_announced(client, plaid, outbox):  #
     assert outbox[0][1]["body"] == "Chase ••1234"
 
 
+def test_a_charge_for_a_subscription_taken_off_the_list_isnt_announced_as_one(client, plaid, phone, outbox):  # noqa: F811
+    subscribe(client)
+    for months_ago in (3, 2, 1):
+        day = (date.today() - timedelta(days=30 * months_ago)).isoformat()
+        phone.create(f"hts-{months_ago}", occurred_on=day, amount_cents=1000, merchant="Hts")
+        phone.create(f"spot-{months_ago}", occurred_on=day, amount_cents=1199, merchant="Spotify")
+    assert client.post("/api/bank/subscriptions/hide", json={"merchant": "Hts"}).status_code == 200
+
+    today = date.today().isoformat()
+    plaid.queue(added=[txn("t1", 10.0, today, merchant="HTS"), txn("t2", 11.99, today, merchant="Spotify")])
+    connect(client)
+    assert [p["title"] for _, p in outbox] == ["Spotify charged $11.99"]
+
+
 def test_old_charges_from_the_first_import_stay_quiet(client, plaid, outbox):  # noqa: F811
     subscribe(client)
     add_sub(client, "Netflix", date.today().isoformat())

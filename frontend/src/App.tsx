@@ -6,12 +6,14 @@ import { DevPanel } from './components/DevPanel';
 import { EntryForm } from './components/EntryForm';
 import { EntryList } from './components/EntryList';
 import { InstallBanner, UpdateToast } from './components/InstallBanner';
+import { OddCharges } from './components/OddCharges';
 import { PullToRefresh } from './components/PullToRefresh';
 import { SignIn } from './components/SignIn';
 import { SpendingView } from './components/SpendingView';
 import { SubscriptionsView } from './components/SubscriptionsView';
 import { SyncBar } from './components/SyncBar';
 import { TabBar, type Tab, initialTab, rememberTab } from './components/TabBar';
+import { UndoBar } from './components/UndoBar';
 import { WalletView } from './components/WalletView';
 import { bootstrap, engine, forgetThisDevice } from './engine';
 import { checkBanksNow, useBankSync } from './hooks/useBankSync';
@@ -165,6 +167,8 @@ function LedgerView({ userId, email }: { userId: string; email: string }) {
 
             <ConflictList conflicts={snapshot.conflicts} />
 
+            <OddCharges userId={userId} entries={snapshot.entries} />
+
             <ExpenseLog entries={snapshot.visible} />
 
             <DevPanel entries={snapshot.entries} />
@@ -190,6 +194,7 @@ function LedgerView({ userId, email }: { userId: string; email: string }) {
         </p>
       </footer>
 
+      <UndoBar />
       <TabBar tab={tab} onChange={choose} conflicts={snapshot.conflicts.length} />
     </div>
   );

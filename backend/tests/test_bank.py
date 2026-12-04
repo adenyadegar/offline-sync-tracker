@@ -162,7 +162,7 @@ def test_connecting_imports_spending_and_skips_everything_else(client, plaid, ph
     ])
     body = connect(client)
 
-    assert body["imported"] == {"added": 2, "matched": 0, "updated": 0, "removed": 0, "transfers": 0}
+    assert body["imported"] == {"added": 2, "matched": 0, "updated": 0, "removed": 0, "transfers": 0, "relinked": 0}
     assert body["item"]["institution"] == "Chase"
     assert body["item"]["accounts"] == [{"name": "Checking", "mask": "1234", "subtype": "checking"}]
 
@@ -227,7 +227,7 @@ def test_a_pending_charge_posting_keeps_the_entry_and_its_edits(client, plaid, p
     # The tip goes on when it posts: a new id, pointing back at the pending one.
     plaid.queue(added=[txn("t1", 48.0, "2026-10-10", merchant="Bistro", pending_id="p1",
                            primary="FOOD_AND_DRINK")], removed=["p1"])
-    assert refresh(client) == {"added": 0, "matched": 0, "updated": 1, "removed": 0, "transfers": 0}
+    assert refresh(client) == {"added": 0, "matched": 0, "updated": 1, "removed": 0, "transfers": 0, "relinked": 0}
 
     entries = live(phone.pull())
     assert set(entries) == {"plaid-p1"}
@@ -273,7 +273,7 @@ def test_running_the_same_page_twice_changes_nothing(client, plaid, phone):
     first = phone.pull()
 
     plaid.queue(added=page)  # a sync that died before saving its cursor, retried
-    assert refresh(client) == {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0}
+    assert refresh(client) == {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0, "relinked": 0}
     assert phone.pull() == []
     assert len(first) == 2
 
@@ -312,7 +312,7 @@ def test_accounts_never_see_each_others_banks(client, plaid):
 def test_bank_charges_only_match_your_own_expenses(client, plaid):
     Device(client, "b-phone", USER_B).create("coffee", occurred_on="2026-10-05", amount_cents=450)
     plaid.queue(added=[txn("t1", 4.5, "2026-10-05")])
-    assert connect(client)["imported"] == {"added": 1, "matched": 0, "updated": 0, "removed": 0, "transfers": 0}
+    assert connect(client)["imported"] == {"added": 1, "matched": 0, "updated": 0, "removed": 0, "transfers": 0, "relinked": 0}
 
 
 def test_disconnecting_keeps_the_expenses(client, plaid, phone):
@@ -322,6 +322,45 @@ def test_disconnecting_keeps_the_expenses(client, plaid, phone):
     assert plaid.removed_items == ["access-pub-1"]
     assert client.get("/api/bank/status").json()["items"] == []
     assert "plaid-t1" in live(phone.pull())
+
+
+def test_reconnecting_a_bank_picks_its_expenses_back_up_instead_of_doubling_them(client, plaid, phone):
+    phone.create("coffee", occurred_on="2026-10-05", amount_cents=450, merchant="Cafe")
+    plaid.queue(added=[txn("t1", 4.5, "2026-10-05", merchant="BLUE BOTTLE"),
+                       txn("t2", 30.0, "2026-10-06", merchant="Winners")])
+    connect(client)
+    ledger = {c["id"]: c for c in phone.pull()}  # pulls only bring what changed: keep a copy
+    phone.update("plaid-t2", ledger["plaid-t2"]["rev"], category="fun", note="birthday")
+    assert client.delete("/api/bank/items/item-pub-1").status_code == 200
+
+    # Connected again (to get more history, say): Plaid gives every
+    # transaction a new id, and sends older ones too.
+    plaid.queue(added=[txn("n1", 4.5, "2026-10-05", merchant="BLUE BOTTLE"),
+                       txn("n2", 30.0, "2026-10-07", merchant="Winners"),  # posted a day later
+                       txn("n0", 12.0, "2026-08-01", merchant="Older")])
+    counts = connect(client, public_token="pub-2")["imported"]
+    assert (counts["added"], counts["relinked"]) == (1, 2)
+
+    ledger.update({c["id"]: c for c in phone.pull()})
+    entries = live(ledger.values())
+    assert sorted(entries) == ["coffee", "plaid-n0", "plaid-t2"]  # nothing twice
+    assert (entries["plaid-t2"]["fields"]["category"], entries["plaid-t2"]["fields"]["note"]) == ("fun", "birthday")
+    assert client.get("/api/bank/leftovers").json()["entries"] == []
+
+    # Linked again, so the bank's later changes still reach it.
+    plaid.queue(modified=[txn("n2", 32.0, "2026-10-07", merchant="Winners")])
+    refresh(client)
+    assert live(phone.pull())["plaid-t2"]["fields"]["amount_cents"] == 3200
+
+
+def test_a_bank_is_asked_for_two_years_of_history():
+    from app.plaid import PlaidClient
+
+    sent = {}
+    client = PlaidClient("id", "secret", "sandbox")
+    client.call = lambda path, body: sent.update(body) or {"link_token": "t"}
+    client.link_token_create("user-1")
+    assert sent["transactions"] == {"days_requested": 730}
 
 
 # -- webhooks --------------------------------------------------------------------
@@ -454,7 +493,19 @@ def test_balances_split_what_you_have_from_what_you_owe(client, plaid):
     assert (visa["owed"], visa["current_cents"], visa["limit_cents"]) == (True, 64055, 500000)
     # The card's expenses carry this label, so the wallet can list them under it.
     assert (visa["account_id"], visa["label"], visa["status"]) == ("visa", "Scotiabank ••3333", "ok")
-    assert client.get("/api/bank/balances", headers=auth(USER_B)).json() == {"accounts": [], "totals": []}
+    assert client.get("/api/bank/balances", headers=auth(USER_B)).json() == {
+        "accounts": [], "totals": [], "layout": {"order": [], "hidden": []}}
+
+
+def test_the_wallet_keeps_its_own_order_and_hidden_cards(client, plaid):
+    assert client.get("/api/bank/balances").json()["layout"] == {"order": [], "hidden": []}
+    saved = client.put("/api/bank/wallet-layout", json={"order": ["visa", "chq", "visa"], "hidden": ["loan"]})
+    assert saved.json() == {"order": ["visa", "chq"], "hidden": ["loan"]}  # each once
+    assert client.get("/api/bank/balances").json()["layout"] == {"order": ["visa", "chq"], "hidden": ["loan"]}
+    # Each person's own.
+    assert client.get("/api/bank/balances", headers=auth(USER_B)).json()["layout"]["hidden"] == []
+    assert client.put("/api/bank/wallet-layout", json={"order": [""], "hidden": []}).status_code == 422
+    assert client.put("/api/bank/wallet-layout", json={"order": ["x" * 65], "hidden": []}).status_code == 422
 
 
 def test_balances_come_from_accounts_get_when_sync_sends_none(client, plaid):
@@ -615,6 +666,49 @@ def test_a_hand_added_subscription_replaces_the_detected_one(client, phone):
         "next_date": date.today().isoformat()})
     streams = client.get("/api/bank/subscriptions").json()["streams"]
     assert [(s["merchant"], s["amount_cents"], s["source"]) for s in streams] == [("spotify", 1299, "manual")]
+
+
+def _found(client, headers=None):
+    return [s["merchant"] for s in client.get("/api/bank/subscriptions", headers=headers).json()["streams"]]
+
+
+def test_a_found_subscription_can_be_taken_off_the_list_and_put_back(client, plaid):
+    connect(client)
+    plaid.recurring = {"outflow_streams": [
+        {"merchant_name": "Netflix", "frequency": "MONTHLY", "is_active": True, "status": "MATURE",
+         "last_amount": {"amount": 15.49}, "last_date": "2026-10-12"},
+        {"merchant_name": "HTS*4471", "frequency": "MONTHLY", "is_active": True, "status": "MATURE",
+         "last_amount": {"amount": 10}, "last_date": "2026-10-20"},
+    ]}
+    assert _found(client) == ["Netflix", "HTS*4471"]
+
+    hidden = client.post("/api/bank/subscriptions/hide", json={"merchant": "HTS*4471"})
+    assert hidden.status_code == 200, hidden.text
+    assert hidden.json() == {"hidden": ["HTS*4471"]}
+    body = client.get("/api/bank/subscriptions").json()
+    assert [s["merchant"] for s in body["streams"]] == ["Netflix"]
+    assert body["monthly_total_cents"] == 1549
+    assert body["hidden"] == ["HTS*4471"]
+
+    # However the bank spells it next time, it stays off; doing it twice is harmless.
+    plaid.recurring["outflow_streams"][1]["merchant_name"] = "Hts 0099"
+    assert _found(client) == ["Netflix"]
+    assert client.post("/api/bank/subscriptions/hide", json={"merchant": "hts"}).json() == {"hidden": ["HTS*4471"]}
+    assert client.get("/api/bank/subscriptions", headers=auth(USER_B)).json()["hidden"] == []
+
+    # One added by hand under that name still shows: hiding is for found ones.
+    client.post("/api/bank/subscriptions/custom", json={
+        "name": "HTS", "amount_cents": 1000, "frequency": "monthly", "next_date": "2026-11-20"})
+    assert _found(client) == ["Netflix", "HTS"]
+
+    shown = client.post("/api/bank/subscriptions/unhide", json={"merchant": "HTS*4471"})
+    assert shown.json() == {"hidden": []}
+    assert sorted(_found(client)) == ["HTS", "Netflix"]  # the hand-added one still wins over the found one
+
+
+@pytest.mark.parametrize("merchant", ["", "1234", "x" * 201])
+def test_hiding_needs_a_name_to_go_by(client, merchant):
+    assert client.post("/api/bank/subscriptions/hide", json={"merchant": merchant}).status_code == 422
 
 
 @pytest.mark.parametrize("bad", [

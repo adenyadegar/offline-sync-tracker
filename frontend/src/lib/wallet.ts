@@ -5,7 +5,7 @@
  * the device from the ledger, and shows with no signal.
  */
 
-import type { Account } from './bank';
+import type { Account, WalletLayout } from './bank';
 import type { LocalEntry } from './types';
 
 /** Card faces. Deep enough that white text stays readable on every one. */
@@ -41,6 +41,25 @@ export function walletOrder(accounts: Account[]): Account[] {
     return i === -1 ? KIND_ORDER.length : i;
   };
   return [...accounts].sort((a, b) => rank(a) - rank(b) || b.current_cents - a.current_cents);
+}
+
+/**
+ * The wallet as its owner arranged it: cards in their saved order (any added
+ * since go after, in the usual order), with hidden ones set apart.
+ */
+export function arrange(accounts: Account[], layout?: WalletLayout | null): { shown: Account[]; hidden: Account[] } {
+  const base = walletOrder(accounts);
+  const order = layout?.order ?? [];
+  const rank = (a: Account) => {
+    const saved = order.indexOf(accountKey(a));
+    return saved === -1 ? order.length + base.indexOf(a) : saved;
+  };
+  const sorted = [...base].sort((a, b) => rank(a) - rank(b));
+  const hidden = new Set(layout?.hidden ?? []);
+  return {
+    shown: sorted.filter((a) => !hidden.has(accountKey(a))),
+    hidden: sorted.filter((a) => hidden.has(accountKey(a))),
+  };
 }
 
 export function kindLabel(account: Pick<Account, 'type' | 'subtype'>): string {
