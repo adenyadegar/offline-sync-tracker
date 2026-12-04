@@ -57,6 +57,10 @@ app = FastAPI(
     title="Tally sync API",
     description="Offline-first expense tracker: queued writes, explicit conflicts.",
     version="1.0.0",
+    # FastAPI's own OpenTelemetry switches on when it finds a configured
+    # provider, and Vercel's runtime installs one its calls don't fit: every
+    # request failed with a 500. Tally doesn't use OpenTelemetry (test_hosting.py).
+    telemetry={"tracing": False, "metrics": False, "logs": False},
 )
 
 # No CORS: the app is served from the same origin as the API, so no other
