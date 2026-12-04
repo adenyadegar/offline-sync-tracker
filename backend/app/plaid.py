@@ -26,6 +26,9 @@ import jwt
 
 ENVIRONMENTS = {"sandbox", "production"}
 
+# How much history a newly connected bank brings in: Plaid's maximum, two years.
+HISTORY_DAYS = 730
+
 # A webhook older than this is refused, so a captured one can't be replayed later.
 WEBHOOK_MAX_AGE_S = 5 * 60
 
@@ -98,7 +101,9 @@ class PlaidClient:
             body["access_token"] = access_token
         else:
             body["products"] = ["transactions"]
-            body["transactions"] = {"days_requested": 90}
+            # As far back as Plaid goes. Set when a bank is connected and fixed
+            # after: a bank connected with less has to be connected again.
+            body["transactions"] = {"days_requested": HISTORY_DAYS}
         if webhook:
             body["webhook"] = webhook
         if redirect_uri:

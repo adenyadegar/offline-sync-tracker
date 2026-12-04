@@ -113,6 +113,47 @@ describe('writing while offline', () => {
   });
 });
 
+describe('undoing a delete', () => {
+  it('brings back an entry whose delete already reached the server', async () => {
+    const transport = createFakeTransport();
+    const engine = await booted(transport);
+    const id = await engine.addEntry({ amount_cents: 999, merchant: 'Coop' });
+    await engine.sync();
+
+    await engine.deleteEntry(id);
+    await engine.sync();
+    expect(transport.server.entries.get(id)!.deleted).toBe(true);
+
+    await engine.restoreEntry(id);
+    await engine.sync();
+    expect(transport.server.entries.get(id)!.deleted).toBe(false);
+    expect(transport.server.entries.get(id)!.fields.merchant).toBe('Coop');
+    expect(engine.getSnapshot().visible.map((e) => e.id)).toEqual([id]);
+    expect(engine.getSnapshot().conflicts).toHaveLength(0);
+  });
+
+  it('sends nothing when the delete is undone before it went out', async () => {
+    const transport = createFakeTransport();
+    const engine = await booted(transport);
+    const id = await engine.addEntry({ amount_cents: 999, merchant: 'Coop' });
+    await engine.sync();
+    const rev = transport.server.entries.get(id)!.rev;
+
+    transport.offline = true;
+    await engine.deleteEntry(id);
+    expect(engine.getSnapshot().visible).toHaveLength(0);
+    await engine.restoreEntry(id);
+    expect(engine.getSnapshot().visible).toHaveLength(1);
+
+    transport.offline = false;
+    engine.setOnline(true);
+    await engine.sync();
+    expect(engine.getSnapshot().sync.pending).toBe(0);
+    expect(transport.server.entries.get(id)!.rev).toBe(rev); // untouched
+    expect(engine.getSnapshot().visible[0]!.fields.merchant).toBe('Coop');
+  });
+});
+
 describe('outbox compaction', () => {
   it('collapses repeated offline edits into one push', async () => {
     const transport = createFakeTransport();

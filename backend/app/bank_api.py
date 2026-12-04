@@ -23,6 +23,7 @@ from typing import Literal
 from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from pydantic import StringConstraints
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -47,7 +48,8 @@ from .banking import (
     unseal,
 )
 from .db import get_session
-from .models import BankItem, BankSeen, BankTransaction, CustomSubscription, Entry, TransferRule
+from .models import BankItem, BankSeen, BankTransaction, CustomSubscription, Entry, TransferRule, WalletLayout
+from .odd import find_odd
 from .plaid import PlaidClient, PlaidError, client_from_env
 from .schemas import Op
 from .sync import apply_push
@@ -204,7 +206,7 @@ def refresh(
 
     ``from_start`` re-reads each bank's whole history (see ``sync_item``).
     """
-    totals = {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0}
+    totals = {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0, "relinked": 0}
     now = utc_now()
     for item in _items(session, user_id):
         if item.status == "revoked":
@@ -228,10 +230,33 @@ def _seconds_between(earlier: str, later: str) -> float:
     return (parse(later) - parse(earlier)).total_seconds()
 
 
+def _layout_view(layout: WalletLayout | None) -> dict:
+    return {"order": list(layout.order or []), "hidden": list(layout.hidden or [])} if layout else {
+        "order": [], "hidden": []}
+
+
 @router.get("/balances")
 def balances(session: SessionDep, user_id: UserDep) -> dict:
-    """What you have and what you owe, from each bank's last sync."""
-    return balance_sheet([item for item in _items(session, user_id) if item.status != "revoked"])
+    """What you have and what you owe, from each bank's last sync, and how the wallet is arranged."""
+    sheet = balance_sheet([item for item in _items(session, user_id) if item.status != "revoked"])
+    return {**sheet, "layout": _layout_view(session.get(WalletLayout, user_id))}
+
+
+AccountIds = Annotated[
+    list[Annotated[str, StringConstraints(min_length=1, max_length=64)]], Body(embed=True, max_length=200)
+]
+
+
+@router.put("/wallet-layout")
+def put_wallet_layout(session: SessionDep, user_id: UserDep, order: AccountIds, hidden: AccountIds) -> dict:
+    """The cards' order in the wallet, and which are hidden from it."""
+    layout = session.get(WalletLayout, user_id) or WalletLayout(user_id=user_id)
+    layout.order = list(dict.fromkeys(order))
+    layout.hidden = sorted(set(hidden))
+    layout.updated_at = utc_now()
+    session.add(layout)
+    session.commit()
+    return _layout_view(layout)
 
 
 def _rule_view(rule: TransferRule) -> dict:
@@ -440,6 +465,20 @@ def get_money_in(
     for _ in range(months - 1):
         first = (first - timedelta(days=1)).replace(day=1)
     return {"since": first.isoformat(), "items": money_in(session, user_id, first.isoformat())}
+
+
+# How far back the "worth a look" list goes.
+ODD_DAYS = 14
+
+
+@router.get("/odd-charges")
+def odd_charges(session: SessionDep, user_id: UserDep) -> dict:
+    """Recent bank charges worth a second look: bigger than usual, or seemingly charged twice."""
+    entries = session.execute(
+        select(Entry).where(Entry.user_id == user_id, Entry.deleted.is_(False))
+    ).scalars()
+    since = (date.today() - timedelta(days=ODD_DAYS)).isoformat()
+    return {"charges": find_odd(list(entries), since)}
 
 
 @router.get("/leftovers")

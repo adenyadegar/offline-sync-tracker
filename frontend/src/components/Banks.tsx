@@ -26,6 +26,7 @@ function summarise(imported: Imported | null): string {
   const parts = [
     imported.added && `${imported.added} new`,
     imported.matched && `${imported.matched} matched to expenses you'd entered`,
+    imported.relinked && `${imported.relinked} already here from before, kept as they were`,
   ].filter(Boolean);
   return parts.length ? `Brought in ${parts.join(', ')}.` : 'Connected. Nothing new yet.';
 }

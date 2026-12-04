@@ -13,6 +13,10 @@
  *   create -> ... -> delete   The server never saw this entry, so the whole
  *                             group annihilates and nothing is sent.
  *   create -> ... -> update   Becomes one create carrying the merged fields.
+ *   delete -> restore         A delete undone before it was sent: the server
+ *                             never saw it, so it's an edit (if anything was
+ *                             changed) or nothing at all - not a restore, which
+ *                             would conflict with any edit made elsewhere.
  *
  * Compaction is persisted before the push so a retry reuses the same op_id and
  * stays idempotent.
@@ -76,10 +80,18 @@ export function compactOps(ops: Op[], makeOpId: () => string): CompactionResult 
     } else if (startsWithCreate) {
       kind = 'create';
       fields = mergedFields;
+    } else if (first.kind === 'restore') {
+      // The entry was deleted as far as this device knew: bringing it back.
+      kind = 'restore';
+      fields = mergedFields;
+    } else if (Object.keys(mergedFields).length === 0) {
+      // Live on the server, deleted here and brought back with no edits
+      // (an undo): there is nothing to tell the server.
+      remove.push(...group.map((op) => op.op_id));
+      continue;
     } else {
-      // A delete followed by edits means the user brought it back.
-      const deletedEarlier = group.some((op) => op.kind === 'delete');
-      kind = deletedEarlier || last.kind === 'restore' ? 'restore' : 'update';
+      // Live on the server all along, whatever happened here in between.
+      kind = 'update';
       fields = mergedFields;
     }
 

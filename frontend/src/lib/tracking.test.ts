@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest';
 import type { Account } from './bank';
 import { cumulativeByDay, daysInMonth, pace, searchEntries, shiftMonth, spendByCard } from './tracking';
 import type { Fields, LocalEntry } from './types';
-import { accountLabel, availableCents, cardTheme, entriesForAccount, utilisation, walletOrder } from './wallet';
+import {
+  accountLabel,
+  arrange,
+  availableCents,
+  cardTheme,
+  entriesForAccount,
+  utilisation,
+  walletOrder,
+} from './wallet';
 
 function entry(id: string, fields: Partial<Fields>, deleted = false): LocalEntry {
   const full: Fields = {
@@ -155,6 +163,20 @@ describe('wallet', () => {
     expect(availableCents(visa)).toBe(500000 - 64055);
     expect(utilisation(account({ owed: false, type: 'depository' }))).toBeNull();
     expect(availableCents(account({ available_cents: 1200 }))).toBe(1200);
+  });
+
+  it('follows the saved order, with new cards after and hidden ones apart', () => {
+    const accounts = [
+      account({ account_id: 'loan', type: 'loan' }),
+      account({ account_id: 'chq', type: 'depository' }),
+      account({ account_id: 'visa', type: 'credit' }),
+      account({ account_id: 'new-card', type: 'credit', current_cents: 10 }),
+    ];
+    const keys = (list: Account[]) => list.map((a) => a.account_id);
+    expect(keys(arrange(accounts, null).shown)).toEqual(['new-card', 'visa', 'chq', 'loan']);
+    const { shown, hidden } = arrange(accounts, { order: ['chq', 'loan', 'visa'], hidden: ['loan'] });
+    expect(keys(shown)).toEqual(['chq', 'visa', 'new-card']);
+    expect(keys(hidden)).toEqual(['loan']);
   });
 
   it('puts cards first and keeps a card’s face the same everywhere', () => {

@@ -3,10 +3,17 @@ import { useEffect, useMemo, useState } from 'react';
 import { useBankCheck } from '../hooks/useBankSync';
 import { useBankData } from '../hooks/useBankData';
 import { useNow } from '../hooks/useNow';
-import { fetchBalances, type Account, type Balances } from '../lib/bank';
+import {
+  announceBankChange,
+  fetchBalances,
+  saveWalletLayout,
+  type Account,
+  type Balances,
+  type WalletLayout,
+} from '../lib/bank';
 import { formatMoney, formatMoneyWhole, timeAgo } from '../lib/format';
 import type { LocalEntry } from '../lib/types';
-import { accountKey, walletOrder } from '../lib/wallet';
+import { accountKey, arrange } from '../lib/wallet';
 import { Banks } from './Banks';
 import { CardDetail } from './CardDetail';
 import { CreditScoreCard } from './CreditScoreCard';
@@ -15,6 +22,7 @@ import { NotificationSettings } from './NotificationSettings';
 import { RefreshButton } from './RefreshButton';
 import { TransferRules } from './TransferRules';
 import { WalletCard } from './WalletCard';
+import { WalletEditor } from './WalletEditor';
 
 /**
  * Every connected account as a card, with what you have against what you owe
@@ -52,7 +60,13 @@ export function WalletView({ userId, entries }: { userId: string; entries: Local
   const { data, loading } = useBankData<Balances>('balances', userId, fetchBalances);
   const check = useBankCheck();
   useNow(30_000);
-  const accounts = useMemo(() => walletOrder(data?.accounts ?? []), [data]);
+  // Just saved, until the server's copy comes back with it: no flicker back to the old order.
+  const [savedLayout, setSavedLayout] = useState<WalletLayout | null>(null);
+  useEffect(() => setSavedLayout(null), [data]);
+  const layout = savedLayout ?? data?.layout ?? null;
+  const { shown, hidden } = useMemo(() => arrange(data?.accounts ?? [], layout), [data, layout]);
+  const accounts = useMemo(() => [...shown, ...hidden], [shown, hidden]);
+  const [editing, setEditing] = useState(false);
   const [main, ...others] = data?.totals ?? [];
   const updated = oldest(accounts);
   const [openKey, setOpenKey] = useState<string | null>(null);
@@ -129,19 +143,41 @@ export function WalletView({ userId, entries }: { userId: string; entries: Local
         )
       )}
 
-      {accounts.length > 0 ? (
+      {editing ? (
+        <WalletEditor
+          accounts={accounts}
+          hidden={new Set(hidden.map(accountKey))}
+          onCancel={() => setEditing(false)}
+          onSave={async (next) => {
+            setSavedLayout(await saveWalletLayout(next));
+            setEditing(false);
+            announceBankChange();
+          }}
+        />
+      ) : accounts.length > 0 ? (
         <section className="group" aria-label="Cards and accounts">
           <h3 className="group-head">
             <span>Cards &amp; accounts</span>
-            <span className="small muted">Tap a card for details</span>
+            <button type="button" className="link group-action" onClick={() => setEditing(true)}>
+              Edit
+            </button>
           </h3>
-          <ul className="wallet-stack">
-            {accounts.map((account) => (
-              <li key={accountKey(account)}>
-                <WalletCard account={account} as="button" onOpen={() => openCard(account)} />
-              </li>
-            ))}
-          </ul>
+          {shown.length > 0 ? (
+            <ul className="wallet-stack">
+              {shown.map((account) => (
+                <li key={accountKey(account)}>
+                  <WalletCard account={account} as="button" onOpen={() => openCard(account)} />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="empty muted">Every card is hidden. Tap Edit to show some.</p>
+          )}
+          {hidden.length > 0 && shown.length > 0 && (
+            <p className="muted small footnote">
+              {hidden.length} hidden ({hidden.map((a) => a.name).join(', ')}), still counted in net worth.
+            </p>
+          )}
         </section>
       ) : (
         !loading && (

@@ -237,6 +237,21 @@ class NotifyPrefs(Base):
     updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
 
+class WalletLayout(Base):
+    """How someone arranges their cards in the wallet: an order, and which are hidden.
+
+    Account ids are Plaid's. Hidden cards still count toward net worth; they're
+    just not in the stack.
+    """
+
+    __tablename__ = "wallet_layouts"
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    hidden: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class NotificationSent(Base):
     """What someone has already been told, so no reminder or charge is sent twice."""
 

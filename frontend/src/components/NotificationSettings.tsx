@@ -21,8 +21,8 @@ const EXPLAIN: Record<PushState, string> = {
     'On iPhone, notifications only work from the Home Screen: tap Share, then “Add to Home Screen”, and open Tally from there.',
   'not-configured': 'Notifications aren’t set up on the server yet.',
   denied: 'Notifications are blocked for Tally. Allow them in your browser or phone settings, then come back.',
-  off: 'Get a heads-up the day before a subscription renews, a note when it’s charged, and - if you like - every card charge.',
-  on: 'On for this device: the day before a renewal, and when a subscription is charged.',
+  off: 'Get a heads-up the day before a subscription renews, a note when it’s charged or a charge looks odd, and - if you like - every card charge.',
+  on: 'On for this device: the day before a renewal, when a subscription is charged, and charges that look odd (bigger than usual, or twice).',
 };
 
 function Bell() {

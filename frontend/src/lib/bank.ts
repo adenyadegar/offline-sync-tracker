@@ -36,6 +36,8 @@ export interface Imported {
   removed: number;
   /** Moves between your own accounts left out (or taken back out). */
   transfers: number;
+  /** Already in the ledger from an earlier connection to the same bank, and picked back up. */
+  relinked?: number;
 }
 
 export interface RecurringStream {
@@ -108,12 +110,22 @@ export interface Account {
   as_of: string | null;
 }
 
+/** How the wallet is arranged: card order, and which are hidden (by account id). */
+export interface WalletLayout {
+  order: string[];
+  hidden: string[];
+}
+
 export interface Balances {
   accounts: Account[];
   totals: { currency: string; have_cents: number; owe_cents: number; net_cents: number }[];
+  /** Missing from balances cached before cards could be arranged. */
+  layout?: WalletLayout;
 }
 
 export const fetchBalances = () => api<Balances>('balances');
+
+export const saveWalletLayout = (layout: WalletLayout) => api<WalletLayout>('wallet-layout', 'PUT', layout);
 
 export interface TransferRule {
   id: number;
@@ -164,6 +176,23 @@ export interface MoneyIn {
 
 /** Money arriving over the last few months: income, and other money in. */
 export const fetchMoneyIn = () => api<MoneyIn>('money-in?months=6');
+
+export interface OddCharge {
+  entry_id: string;
+  kind: 'bigger' | 'twice';
+  merchant: string;
+  amount_cents: number;
+  occurred_on: string;
+  bank: string;
+  category: string;
+  /** "bigger": what's usual at this merchant. */
+  typical_cents?: number;
+  /** "twice": the charge this one repeats. */
+  other_entry_id?: string;
+}
+
+/** Recent bank charges worth a second look (backend/app/odd.py). */
+export const fetchOddCharges = () => api<{ charges: OddCharge[] }>('odd-charges');
 
 export const fetchLeftovers = () =>
   api<{ entries: ExpenseBrief[]; total_cents: number }>('leftovers');
@@ -325,7 +354,7 @@ export function resumeLinkAfterRedirect(): Promise<LinkOutcome> | null {
 
 // -- last answers, for showing with no signal --------------------------------------
 
-export type CacheKind = 'subscriptions' | 'balances' | 'credit' | 'budgets' | 'moneyIn';
+export type CacheKind = 'subscriptions' | 'balances' | 'credit' | 'budgets' | 'moneyIn' | 'odd';
 
 const cacheKey = (kind: CacheKind, userId: string) => `tally:${kind}:${userId}`;
 
@@ -348,11 +377,17 @@ export function writeCache(kind: CacheKind, userId: string, value: unknown): voi
 
 /** Signing out: nothing of this account's stays on the device. */
 export function forgetBankCache(userId: string): void {
-  for (const kind of ['subscriptions', 'balances', 'credit', 'budgets', 'moneyIn'] as const) {
+  for (const kind of ['subscriptions', 'balances', 'credit', 'budgets', 'moneyIn', 'odd'] as const) {
     try {
       localStorage.removeItem(cacheKey(kind, userId));
     } catch {
       /* nothing to forget */
     }
+  }
+  try {
+    // Odd charges waved through ("Looks fine"); see components/OddCharges.
+    localStorage.removeItem(`tally:odd-dismissed:${userId}`);
+  } catch {
+    /* nothing to forget */
   }
 }
