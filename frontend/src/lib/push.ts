@@ -84,3 +84,10 @@ export async function turnOff(): Promise<PushState> {
 }
 
 export const sendTest = () => call<{ ok: boolean }>('/api/notify/test', 'POST');
+
+/** Whether every new bank charge is announced, not just subscriptions. Per account, not per device. */
+export const fetchEveryCharge = () =>
+  call<{ every_charge: boolean }>('/api/notify/prefs').then((r) => r.every_charge);
+
+export const setEveryCharge = (on: boolean) =>
+  call<{ every_charge: boolean }>('/api/notify/prefs', 'PUT', { every_charge: on }).then((r) => r.every_charge);

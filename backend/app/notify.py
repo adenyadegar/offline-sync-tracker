@@ -9,6 +9,9 @@ devices, and ``NotificationSent`` makes sure nothing is said twice.
   (see vercel.json), which signs its call with ``CRON_SECRET``.
 * **Charged** - from the bank import, when a new charge matches one of the
   person's subscriptions by merchant (see ``notify_charges``).
+* **Every charge** - if they've turned it on (``NotifyPrefs``), each new bank
+  charge as it arrives, pending ones included: the moment the card is used,
+  as far as the bank lets anyone know.
 
 Needs ``VAPID_PUBLIC_KEY`` and ``VAPID_PRIVATE_KEY`` (a P-256 key pair,
 base64url; ``tools/make_vapid_keys.py`` makes one), and ``VAPID_SUBJECT``, a
@@ -32,7 +35,7 @@ from sqlalchemy.orm import Session
 from .auth import UserDep
 from .banking import subscription_streams, text_key
 from .db import get_session
-from .models import NotificationSent, PushSubscription
+from .models import NotificationSent, NotifyPrefs, PushSubscription
 from .plaid import client_from_env
 from .sync import utc_now
 
@@ -124,7 +127,7 @@ def remind_renewals(session: Session, user_id: str, today: date | None = None) -
         return 0
     today = today or _today_in(devices[0].timezone)
     tomorrow = (today + timedelta(days=1)).isoformat()
-    _source, streams = subscription_streams(session, user_id, client_from_env())
+    _source, streams = subscription_streams(session, user_id, client_from_env(), today)
     sent = 0
     for stream in streams:
         if stream.get("next_date") != tomorrow:
@@ -140,30 +143,45 @@ def remind_renewals(session: Session, user_id: str, today: date | None = None) -
     return sent
 
 
-def notify_charges(session: Session, user_id: str, charges: list[tuple[str, dict[str, Any]]]) -> int:
-    """New bank charges that are one of this person's subscriptions: say so.
+def wants_every_charge(session: Session, user_id: str) -> bool:
+    prefs = session.get(NotifyPrefs, user_id)
+    return bool(prefs and prefs.every_charge)
 
-    ``charges`` is (transaction id, entry fields) for what an import just added.
+
+def notify_charges(
+    session: Session, user_id: str, charges: list[tuple[str, dict[str, Any], bool]]
+) -> int:
+    """New bank charges worth a notification: one of this person's
+    subscriptions, or - if they asked for every charge - any new one.
+
+    ``charges`` is (transaction id, entry fields, matched) for what an import
+    just brought in; ``matched`` ones were typed in by hand already, so only a
+    subscription among them is news.
     """
     if not charges or not configured() or not _devices(session, user_id):
         return 0
     fresh_from = (date.today() - timedelta(days=CHARGE_FRESH_DAYS)).isoformat()
     _source, streams = subscription_streams(session, user_id, None)
     known = {text_key(s["merchant"]): s for s in streams if s["merchant"]}
+    every = wants_every_charge(session, user_id)
     sent = 0
-    for transaction_id, fields in charges:
+    for transaction_id, fields, matched in charges:
         if fields.get("occurred_on", "") < fresh_from:
             continue
+        amount = _money(int(fields["amount_cents"]))
         stream = known.get(text_key(fields.get("merchant", "")))
-        if stream is None:
+        if stream is not None:
+            title = f"{stream['merchant']} charged {amount}"
+            body = fields.get("bank") or "Your subscription renewed."
+            url = "/?tab=subscriptions"
+        elif every and not matched:
+            where = fields.get("merchant") or "a card"
+            title = f"{amount} at {where}"
+            body = " · ".join(p for p in (fields.get("bank"), fields.get("category")) if p)
+            url = "/?tab=expenses"
+        else:
             continue
-        name = stream["merchant"]
-        if notify(
-            session, user_id, f"charge:{transaction_id}",
-            f"{name} charged {_money(int(fields['amount_cents']))}",
-            fields.get("bank") or "Your subscription renewed.",
-            "/?tab=subscriptions",
-        ):
+        if notify(session, user_id, f"charge:{transaction_id}", title, body, url):
             sent += 1
     return sent
 
@@ -218,6 +236,25 @@ def unsubscribe(
         session.delete(device)
         session.commit()
     return {"ok": True}
+
+
+@router.get("/prefs")
+def get_prefs(session: SessionDep, user_id: UserDep) -> dict:
+    return {"every_charge": wants_every_charge(session, user_id)}
+
+
+@router.put("/prefs")
+def put_prefs(
+    session: SessionDep,
+    user_id: UserDep,
+    every_charge: Annotated[bool, Body(embed=True)],
+) -> dict:
+    prefs = session.get(NotifyPrefs, user_id) or NotifyPrefs(user_id=user_id)
+    prefs.every_charge = every_charge
+    prefs.updated_at = utc_now()
+    session.add(prefs)
+    session.commit()
+    return {"every_charge": every_charge}
 
 
 @router.post("/test")

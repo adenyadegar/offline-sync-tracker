@@ -88,6 +88,12 @@ export const fetchSubscriptions = () => api<Subscriptions>('subscriptions');
 
 export interface Account {
   item_id: string;
+  /** Plaid's id for the account. Missing from balances cached before cards came in. */
+  account_id?: string;
+  /** What this account's expenses carry in their `bank` field ("Scotiabank ••3333"). */
+  label?: string;
+  /** The bank login's state: 'login_required' means its balance has stopped updating. */
+  status?: BankItem['status'];
   institution: string;
   name: string;
   mask: string;

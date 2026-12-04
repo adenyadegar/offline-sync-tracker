@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useBankData } from '../hooks/useBankData';
 import { fetchMoneyIn, type MoneyIn } from '../lib/bank';
 import { formatMoney, formatMoneyWhole } from '../lib/format';
+import { shiftMonth } from '../lib/tracking';
 import type { LocalEntry } from '../lib/types';
 
 /**
@@ -12,12 +13,6 @@ import type { LocalEntry } from '../lib/types';
  * refund) is shown but not counted, and moves between your own accounts are
  * left out on the server.
  */
-
-function shiftMonth(month: string, by: number): string {
-  const [y = 1970, m = 1] = month.split('-').map(Number);
-  const date = new Date(y, m - 1 + by, 1);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-}
 
 function monthLabel(month: string, style: 'short' | 'long' = 'short'): string {
   const [y = 1970, m = 1] = month.split('-').map(Number);

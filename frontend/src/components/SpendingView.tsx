@@ -3,15 +3,23 @@ import { useMemo, useState } from 'react';
 import { useBankData } from '../hooks/useBankData';
 import { type Budget, fetchBudgets } from '../lib/budgets';
 import { formatMoney, formatMoneyWhole, todayISO } from '../lib/format';
+import { cumulativeByDay, daysInMonth, pace, shiftMonth, spendByCard } from '../lib/tracking';
 import type { LocalEntry } from '../lib/types';
 import { BudgetEditor } from './BudgetEditor';
 import { CashFlow } from './CashFlow';
+import { CategoryAvatar } from './CategoryAvatar';
+import { MiniCard } from './EntryList';
+import { PaceChart } from './PaceChart';
 import { TransferSuggestions } from './TransferSuggestions';
 
 /**
  * Where the money went, month by month. Worked out on the device from the
  * ledger, so it's there with no signal and counts typed-in and bank expenses
  * alike. Tap a category to see its biggest merchants.
+ *
+ * For the month in progress it also keeps pace: what a day costs so far,
+ * where the month is heading, and how that compares with the same point last
+ * month - not with all of last month, which a third of the way in says little.
  */
 
 interface Category {
@@ -19,12 +27,6 @@ interface Category {
   total: number;
   count: number;
   merchants: { name: string; total: number; count: number }[];
-}
-
-function shiftMonth(month: string, by: number): string {
-  const [y = 1970, m = 1] = month.split('-').map(Number);
-  const date = new Date(y, m - 1 + by, 1);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 }
 
 function monthName(month: string): string {
@@ -65,15 +67,17 @@ function breakdown(entries: LocalEntry[], month: string): { total: number; categ
   return { total, categories };
 }
 
-function Comparison({ now, before, month }: { now: number; before: number; month: string }) {
+function Comparison({ now, before, against }: { now: number; before: number; against: string }) {
   if (before <= 0) return null;
   const diff = now - before;
   const pct = Math.round((Math.abs(diff) / before) * 100);
-  const previous = shortMonthName(shiftMonth(month, -1));
-  if (pct === 0) return <p className="hero-sub">About the same as {previous}</p>;
+  if (pct === 0) return <p className="hero-sub">About the same as {against}</p>;
   return (
     <p className="hero-sub">
-      {formatMoneyWhole(Math.abs(diff))} {diff > 0 ? 'more' : 'less'} than {previous} ({pct}%)
+      <span className={`delta ${diff > 0 ? 'is-up' : 'is-down'}`} aria-hidden="true">
+        {diff > 0 ? '▲' : '▼'}
+      </span>{' '}
+      {formatMoneyWhole(Math.abs(diff))} {diff > 0 ? 'more' : 'less'} than {against} ({pct}%)
     </p>
   );
 }
@@ -98,9 +102,19 @@ export function SpendingView({ entries, userId }: { entries: LocalEntry[]; userI
     return first;
   }, [entries, thisMonth]);
 
+  const today = todayISO();
   const current = useMemo(() => breakdown(entries, month), [entries, month]);
-  const previous = useMemo(() => breakdown(entries, shiftMonth(month, -1)), [entries, month]);
   const largest = current.categories[0]?.total ?? 0;
+  const monthPace = useMemo(() => pace(entries, month, today), [entries, month, today]);
+  const series = useMemo(
+    () => ({
+      current: cumulativeByDay(entries, month, monthPace.daysElapsed),
+      previous: cumulativeByDay(entries, shiftMonth(month, -1)),
+    }),
+    [entries, month, monthPace.daysElapsed],
+  );
+  const cards = useMemo(() => spendByCard(entries, month), [entries, month]);
+  const previousName = shortMonthName(shiftMonth(month, -1));
 
   // Average of the three months before this one: a starting point for budgets.
   const typical = useMemo(() => {
@@ -143,7 +157,30 @@ export function SpendingView({ entries, userId }: { entries: LocalEntry[]; userI
           </button>
         </div>
         <p className="hero-number">{formatMoney(current.total)}</p>
-        <Comparison now={current.total} before={previous.total} month={month} />
+        <Comparison
+          now={monthPace.spent}
+          before={monthPace.lastMonthSoFar}
+          against={monthPace.inProgress ? `this point in ${previousName}` : previousName}
+        />
+        {monthPace.spent > 0 && (
+          <div className="stat-pair">
+            {monthPace.inProgress ? (
+              <div className="stat">
+                <span className="stat-label">On pace for</span>
+                <span className="stat-value">{formatMoneyWhole(monthPace.projected)}</span>
+              </div>
+            ) : (
+              <div className="stat">
+                <span className="stat-label">Expenses</span>
+                <span className="stat-value">{current.categories.reduce((n, c) => n + c.count, 0)}</span>
+              </div>
+            )}
+            <div className="stat">
+              <span className="stat-label">A day, on average</span>
+              <span className="stat-value">{formatMoney(monthPace.perDay)}</span>
+            </div>
+          </div>
+        )}
         {budgets.size > 0 && (
           <p className="hero-sub">
             {over === 0
@@ -152,6 +189,22 @@ export function SpendingView({ entries, userId }: { entries: LocalEntry[]; userI
           </p>
         )}
       </section>
+
+      {(series.current.at(-1) ?? 0) + (series.previous.at(-1) ?? 0) > 0 && (
+        <section className="panel" aria-label="Spending pace">
+          <div className="panel-head">
+            <h2 className="section-title">Pace</h2>
+            <span className="small muted">running total by day</span>
+          </div>
+          <PaceChart
+            current={series.current}
+            previous={series.previous}
+            currentName={shortMonthName(month)}
+            previousName={previousName}
+            days={daysInMonth(month)}
+          />
+        </section>
+      )}
 
       <TransferSuggestions userId={userId} />
 
@@ -200,6 +253,7 @@ export function SpendingView({ entries, userId }: { entries: LocalEntry[]; userI
                     title={`${category.name}: ${formatMoney(category.total)}, ${Math.round(share * 100)}% of the month, ${category.count} ${category.count === 1 ? 'expense' : 'expenses'}`}
                   >
                     <span className="category-top">
+                      <CategoryAvatar category={category.name} size={32} />
                       <span className="category-name">{category.name}</span>
                       <span className="category-amount">
                         {formatMoney(category.total)}
@@ -252,6 +306,29 @@ export function SpendingView({ entries, userId }: { entries: LocalEntry[]; userI
                 </li>
               );
             })}
+          </ul>
+        </section>
+      )}
+
+      {cards.length > 0 && (cards.length > 1 || cards[0]!.label !== '') && (
+        <section className="group" aria-label="By card">
+          <h3 className="group-head">
+            <span>By card</span>
+          </h3>
+          <ul className="card-list">
+            {cards.map((card) => (
+              <li key={card.label || 'typed'} className="account-row">
+                {card.label ? <MiniCard label={card.label} /> : <i className="mini-card mini-card-none" aria-hidden="true" />}
+                <span className="bank-text">
+                  <strong>{card.label || 'Typed in'}</strong>
+                  <small>
+                    {card.count} {card.count === 1 ? 'expense' : 'expenses'}
+                    {current.total > 0 && ` · ${Math.round((card.total / current.total) * 100)}%`}
+                  </small>
+                </span>
+                <span className="account-balance">{formatMoney(card.total)}</span>
+              </li>
+            ))}
           </ul>
         </section>
       )}

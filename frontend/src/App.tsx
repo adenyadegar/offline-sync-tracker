@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 
 import { ConflictList } from './components/ConflictList';
@@ -6,19 +6,22 @@ import { DevPanel } from './components/DevPanel';
 import { EntryForm } from './components/EntryForm';
 import { EntryList } from './components/EntryList';
 import { InstallBanner, UpdateToast } from './components/InstallBanner';
-import { MoneyView } from './components/MoneyView';
+import { PullToRefresh } from './components/PullToRefresh';
 import { SignIn } from './components/SignIn';
 import { SpendingView } from './components/SpendingView';
 import { SubscriptionsView } from './components/SubscriptionsView';
 import { SyncBar } from './components/SyncBar';
 import { TabBar, type Tab, initialTab, rememberTab } from './components/TabBar';
+import { WalletView } from './components/WalletView';
 import { bootstrap, engine, forgetThisDevice } from './engine';
-import { useBankSync } from './hooks/useBankSync';
+import { checkBanksNow, useBankSync } from './hooks/useBankSync';
 import { useEngineSnapshot } from './hooks/useEngineSnapshot';
 import { authConfigured, currentSession, onSessionChange, supabase } from './lib/auth';
 import { forgetBankCache } from './lib/bank';
 import { formatMoney, todayISO } from './lib/format';
 import { monthTotal } from './lib/materialize';
+import { searchEntries } from './lib/tracking';
+import type { LocalEntry } from './lib/types';
 
 type AuthState = { status: 'loading' } | { status: 'signed-out' } | { status: 'signed-in'; session: Session };
 
@@ -63,6 +66,45 @@ function Ledger({ userId, email }: { userId: string; email: string }) {
   return <LedgerView userId={userId} email={email} />;
 }
 
+/** The ledger, newest first, with a search over merchant, category, note, card and amount. */
+function ExpenseLog({ entries }: { entries: LocalEntry[] }) {
+  const [query, setQuery] = useState('');
+  const results = useMemo(() => searchEntries(entries, query), [entries, query]);
+  const searching = query.trim() !== '';
+  const total = results.reduce((sum, entry) => sum + entry.fields.amount_cents, 0);
+
+  return (
+    <section aria-label="Expenses" className="log">
+      {entries.length > 0 && (
+        <label className="search">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+            strokeLinecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20l-3.5-3.5" />
+          </svg>
+          <input
+            type="search"
+            placeholder="Search expenses"
+            aria-label="Search expenses"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      )}
+      {searching && (
+        <p className="search-summary" role="status">
+          {results.length} {results.length === 1 ? 'expense' : 'expenses'}
+          {results.length > 0 && <> · {formatMoney(total)}</>}
+        </p>
+      )}
+      <EntryList
+        entries={results}
+        empty={searching ? <p className="muted">Nothing matches “{query.trim()}”.</p> : undefined}
+      />
+    </section>
+  );
+}
+
 function LedgerView({ userId, email }: { userId: string; email: string }) {
   const snapshot = useEngineSnapshot();
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -97,16 +139,19 @@ function LedgerView({ userId, email }: { userId: string; email: string }) {
 
   return (
     <div className="app">
-      <header className="app-bar">
-        <img src="/icons/logo.svg" alt="" width="28" height="28" />
-        <h1>Tally</h1>
-        <span className="month-total" title="Spent this month">
-          {formatMoney(total)}
-          <small>this month</small>
-        </span>
-      </header>
+      <div className="top-chrome">
+        <header className="app-bar">
+          <img src="/icons/logo.svg" alt="" width="30" height="30" />
+          <h1>Tally</h1>
+          <span className="month-total" title="Spent this month">
+            {formatMoney(total)}
+            <small>this month</small>
+          </span>
+        </header>
 
-      <SyncBar />
+        <SyncBar />
+      </div>
+      <PullToRefresh onRefresh={() => Promise.all([engine.sync(), checkBanksNow()])} />
       <UpdateToast />
 
       <main>
@@ -120,16 +165,14 @@ function LedgerView({ userId, email }: { userId: string; email: string }) {
 
             <ConflictList conflicts={snapshot.conflicts} />
 
-            <section aria-label="Expenses">
-              <EntryList entries={snapshot.visible} />
-            </section>
+            <ExpenseLog entries={snapshot.visible} />
 
             <DevPanel entries={snapshot.entries} />
           </>
         )}
         {tab === 'spending' && <SpendingView entries={snapshot.entries} userId={userId} />}
         {tab === 'subscriptions' && <SubscriptionsView userId={userId} />}
-        {tab === 'money' && <MoneyView userId={userId} />}
+        {tab === 'money' && <WalletView userId={userId} entries={snapshot.visible} />}
       </main>
 
       <footer className="app-footer">

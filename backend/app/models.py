@@ -223,6 +223,20 @@ class PushSubscription(Base):
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
 
+class NotifyPrefs(Base):
+    """What someone wants to hear about beyond the defaults (renewals and subscription charges).
+
+    ``every_charge``: a notification for each new bank charge as it arrives,
+    the way a card's own app does. Off until they turn it on.
+    """
+
+    __tablename__ = "notify_prefs"
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    every_charge: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class NotificationSent(Base):
     """What someone has already been told, so no reminder or charge is sent twice."""
 

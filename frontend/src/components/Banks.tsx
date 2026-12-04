@@ -17,7 +17,7 @@ import {
 
 /**
  * Connecting and disconnecting banks. Their transactions arrive as ordinary
- * entries and their balances show on the Money tab; checking for new ones on
+ * entries and their balances show on the Wallet tab; checking for new ones on
  * open is useBankSync's job.
  */
 
