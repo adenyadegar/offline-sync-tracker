@@ -452,6 +452,8 @@ def test_balances_split_what_you_have_from_what_you_owe(client, plaid):
                                "net_cents": 350010 - 964055}]
     visa = next(a for a in body["accounts"] if a["mask"] == "3333")
     assert (visa["owed"], visa["current_cents"], visa["limit_cents"]) == (True, 64055, 500000)
+    # The card's expenses carry this label, so the wallet can list them under it.
+    assert (visa["account_id"], visa["label"], visa["status"]) == ("visa", "Scotiabank ••3333", "ok")
     assert client.get("/api/bank/balances", headers=auth(USER_B)).json() == {"accounts": [], "totals": []}
 
 

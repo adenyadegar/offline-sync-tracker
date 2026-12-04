@@ -102,9 +102,13 @@ usual. The rules are in `backend/app/banking.py`:
 - A pending charge that posts keeps its entry, so edits carry over; an
   imported entry follows the bank's final amount (a tip, say). A pending
   charge that drops off deletes the imported entry, or unlinks a matched one.
-- New transactions arrive by Plaid webhook (signature-checked) and on each
-  app open. That's as live as banks get: Plaid checks most of them a few
-  times a day.
+- New transactions arrive by Plaid webhook (signature-checked), and the app
+  asks for a check when it opens, every 3 minutes while it's open and in
+  front, and on pull-to-refresh. When the ledger pulls in a charge the
+  webhook brought, balances are fetched again too. That's as live as banks
+  get: Plaid checks most of them a few times a day, and the only way past
+  that is Plaid's on-demand refresh, which is billed per call in production
+  and isn't used.
 - **Subscriptions** come from Plaid's recurring-transactions product when the
   account has it, and otherwise from the ledger itself: the same merchant at
   a steady price and gap.
@@ -122,12 +126,16 @@ usual. The rules are in `backend/app/banking.py`:
   the same name. Their renewal date rolls forward by their frequency.
 - **Credit scores are entered by hand.** No bank or Plaid API offers a
   consumer's score (in Canada it's Equifax and TransUnion, with no consumer
-  API), so the Money tab keeps a history of the ones you enter, next to card
+  API), so the Wallet tab keeps a history of the ones you enter, next to card
   utilisation worked out from the connected cards.
 - **Notifications** (Web Push; on an iPhone only from the Home Screen):
   the day before a subscription renews, from a once-a-day Vercel Cron at
-  14:00 UTC, and when a new bank charge matches a subscription. Each is sent
-  once; devices that have gone away are forgotten.
+  14:00 UTC, and when a new bank charge matches a subscription. "Every card
+  charge" (off until turned on, per account) adds one for each new bank
+  charge, pending ones included, except ones already typed in by hand. Each
+  is sent once; a pending charge posting isn't news; devices that have gone
+  away are forgotten. "Tomorrow" is worked out in the device's time zone,
+  and renewal dates roll forward to that same date.
 - **Budgets** are monthly limits per category, shown against spending on the
   Spending tab. Reaching 80% and going over each notify once a month,
   checked after every push and bank import.
@@ -136,14 +144,24 @@ usual. The rules are in `backend/app/banking.py`:
   own connected accounts and payments onto cards are left out. The Spending
   tab sets it against the month's spending, over six months.
 - **Leftovers:** expenses from a bank that has since been disconnected (a
-  test bank, say) are offered for removal on the Money tab.
-- **Balances** (the Money tab) are the ones Plaid sends with each sync. A
+  test bank, say) are offered for removal on the Wallet tab.
+- **Balances** (the Wallet tab) are the ones Plaid sends with each sync. A
   credit card or loan's balance counts as owed, anything else as yours.
+- **Cards.** Each connected account shows as a card in the Wallet. A card's
+  page has its balance, available credit and limit, how much of the limit is
+  in use (against the usual 30% advice), and what went on it: six months of
+  spending, this month's top categories and its charges. The spending part
+  comes from the ledger, matched by the `bank` label imported expenses carry
+  (`/api/bank/balances` sends each account's label), so it works offline.
 
-The app has four tabs: Expenses (the ledger), Spending (each month by
-category, worked out on the device so it works offline), Subscriptions (by
-next renewal) and Money (have vs owe, accounts, connected banks). Balances
-and subscriptions are cached on the device for showing with no signal.
+The app has four tabs: Expenses (the ledger, with search), Spending (each
+month by category and by card, plus its pace: the projected total, the daily
+average and a running-total chart against last month, compared with the same
+point last month rather than all of it; worked out on the device so it works
+offline), Subscriptions (by next renewal) and Wallet (net worth, your cards,
+credit score, connected banks). Balances and subscriptions are cached on the
+device for showing with no signal. Pull down on any tab to sync and check the
+banks.
 
 ## Trying the conflict behaviour
 
@@ -200,7 +218,7 @@ frontend/
   public/sw.js       the service worker (~150 lines, no Workbox)
   scripts/           post-build service worker stamping
   src/lib/           sync engine, outbox compaction, IndexedDB, transport
-  src/components/    sync bar, entry list, conflict cards, install banner
+  src/components/    sync bar, entry list, conflict cards, wallet cards, charts
 tools/
   make_icons.py      PNG icon generation using only the stdlib
   smoke_test.py      HTTP-level end-to-end checks
@@ -216,8 +234,8 @@ python tools/check_all.py      # everything below, in order
 
 | Suite | Count | Covers |
 | --- | --- | --- |
-| `cd backend && pytest` | 124 | the protocol, every conflict path, idempotency, two-device stories, keeping accounts apart, bank import, webhooks, notifications and budgets |
-| `cd frontend && npm test` | 39 | the client engine: queueing, restart durability, lost responses, compaction, resolution |
+| `cd backend && pytest` | 128 | the protocol, every conflict path, idempotency, two-device stories, keeping accounts apart, bank import, webhooks, notifications and budgets |
+| `cd frontend && npm test` | 50 | the client engine: queueing, restart durability, lost responses, compaction, resolution; spending pace, search, and matching cards to their expenses |
 | `python tools/smoke_test.py` | 34 | a real uvicorn process over HTTP: app shell, SPA fallback, SW and manifest headers, asset caching, push/pull |
 | `node tools/browser_check.mjs` | 34 | real Chromium: SW install, installability, offline cold start, conflict resolution end to end |
 

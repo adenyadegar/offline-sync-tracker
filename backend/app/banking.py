@@ -372,8 +372,9 @@ def apply_page(
     ops: list[Op] = []
     transfers = _Transfers(session, user_id)
     _remember_seen(session, item, upserts, removed_ids)
-    # New charges, for telling someone a subscription just went through.
-    charges: list[tuple[str, dict[str, Any]]] = []
+    # New charges, for telling someone about them: (transaction id, fields,
+    # whether it was matched to an expense they'd typed in themselves).
+    charges: list[tuple[str, dict[str, Any], bool]] = []
 
     wanted = [t["transaction_id"] for t in upserts] + [
         t.get("pending_transaction_id") for t in upserts if t.get("pending_transaction_id")
@@ -462,7 +463,7 @@ def apply_page(
                 kind="update", base_rev=match.rev, fields={"bank": fields["bank"]},
             ))
             counts["matched"] += 1
-            charges.append((tid, fields))
+            charges.append((tid, fields, True))
         else:
             link = BankTransaction(
                 user_id=user_id, transaction_id=tid, item_id=item.item_id,
@@ -473,7 +474,7 @@ def apply_page(
                 kind="create", base_rev=0, fields=fields,
             ))
             counts["added"] += 1
-            charges.append((tid, fields))
+            charges.append((tid, fields, False))
         session.add(link)
         links[tid] = link
 
@@ -559,6 +560,10 @@ def balance_sheet(items: list[BankItem]) -> dict[str, Any]:
             total["owe_cents" if owed else "have_cents"] += current
             accounts.append({
                 "item_id": item.item_id,
+                "account_id": account.get("account_id", ""),
+                # What this account's expenses carry in their ``bank`` field.
+                "label": account_label(item, account.get("account_id", "")),
+                "status": item.status,
                 "institution": item.institution,
                 "name": account.get("name", ""),
                 "mask": account.get("mask", ""),
@@ -769,7 +774,7 @@ def detect_recurring(entries: list[Entry], today: date | None = None) -> list[di
     return streams
 
 
-def custom_stream(sub: CustomSubscription) -> dict:
+def custom_stream(sub: CustomSubscription, today: date | None = None) -> dict:
     return {
         "id": sub.id,
         "merchant": sub.name,
@@ -778,17 +783,21 @@ def custom_stream(sub: CustomSubscription) -> dict:
         "amount_cents": sub.amount_cents,
         "monthly_cents": round(sub.amount_cents * PER_MONTH.get(sub.frequency, 0)),
         "last_date": "",
-        "next_date": next_renewal(sub.next_date, sub.frequency),
+        "next_date": next_renewal(sub.next_date, sub.frequency, today),
         "source": "manual",
     }
 
 
 def subscription_streams(
-    session: Session, user_id: str, plaid: PlaidClient | None
+    session: Session, user_id: str, plaid: PlaidClient | None, today: date | None = None
 ) -> tuple[str, list[dict[str, Any]]]:
     """(source, streams): Plaid's repeating charges when it has them, else the
     ledger's, plus the ones added by hand - which win over a found one with the
-    same name. Biggest monthly cost first."""
+    same name. Biggest monthly cost first.
+
+    ``today`` is the person's own date, where they are; renewal dates roll
+    forward to it. Defaults to the server's.
+    """
     items = list(
         session.execute(
             select(BankItem).where(BankItem.user_id == user_id, BankItem.status != "revoked")
@@ -807,14 +816,14 @@ def subscription_streams(
         entries = session.execute(
             select(Entry).where(Entry.user_id == user_id, Entry.deleted.is_(False))
         ).scalars()
-        streams = detect_recurring(list(entries))
+        streams = detect_recurring(list(entries), today)
         source = "history"
     custom = session.execute(
         select(CustomSubscription).where(CustomSubscription.user_id == user_id)
     ).scalars().all()
     yours = {text_key(sub.name) for sub in custom}
     streams = [s for s in streams if text_key(s["merchant"]) not in yours]
-    streams += [custom_stream(sub) for sub in custom]
+    streams += [custom_stream(sub, today) for sub in custom]
     streams.sort(key=lambda s: -s["monthly_cents"])
     return source, streams
 

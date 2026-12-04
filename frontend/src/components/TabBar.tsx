@@ -1,7 +1,10 @@
 /**
  * The four tabs, along the bottom where a thumb reaches them. The last tab
  * chosen is remembered on this device; a bank sign-in returning from its own
- * site lands on Money, where Link picks up again.
+ * site lands on the Wallet, where Link picks up again.
+ *
+ * The Wallet's key is still 'money' (its old name), so a remembered tab and
+ * links in notifications already sent keep working.
  */
 
 export type Tab = 'expenses' | 'spending' | 'subscriptions' | 'money';
@@ -68,8 +71,9 @@ const ICONS: Record<Tab, React.ReactNode> = {
   ),
   money: (
     <svg {...ICON_PROPS}>
-      <rect x="3" y="6" width="18" height="13" rx="2.5" />
-      <path d="M3 10h18M16 15h2" />
+      <path d="M17 7V5.5A1.5 1.5 0 0 0 15.5 4H6a3 3 0 0 0-3 3" />
+      <rect x="3" y="7" width="18" height="13" rx="2.5" />
+      <path d="M21 11.5h-4a2 2 0 0 0 0 4h4" />
     </svg>
   ),
 };
@@ -78,7 +82,7 @@ const LABELS: Record<Tab, string> = {
   expenses: 'Expenses',
   spending: 'Spending',
   subscriptions: 'Subscriptions',
-  money: 'Money',
+  money: 'Wallet',
 };
 
 export function TabBar({

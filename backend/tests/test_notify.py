@@ -149,3 +149,56 @@ def test_signing_in_as_someone_else_moves_the_device_to_them(client, outbox):
 def test_bad_subscriptions_are_refused(client, bad):
     body = {"endpoint": ENDPOINT, "keys": {"p256dh": "p", "auth": "a"}, **bad}
     assert client.post("/api/notify/subscribe", json=body).status_code == 422
+
+
+# -- every charge, if asked for ----------------------------------------------------
+
+
+def every_charge(client, on=True, headers=None):
+    response = client.put("/api/notify/prefs", json={"every_charge": on}, headers=headers)
+    assert response.status_code == 200, response.text
+
+
+def test_every_charge_is_off_until_turned_on(client, plaid, outbox):  # noqa: F811
+    subscribe(client)
+    assert client.get("/api/notify/prefs").json() == {"every_charge": False}
+    plaid.queue(added=[txn("t1", 4.5, date.today().isoformat(), merchant="Cafe")])
+    connect(client)
+    assert outbox == []
+
+
+def test_with_every_charge_on_each_new_charge_is_announced(client, plaid, outbox):  # noqa: F811
+    subscribe(client)
+    every_charge(client)
+    today = date.today().isoformat()
+    add_sub(client, "Netflix", (date.today() + timedelta(days=20)).isoformat())
+    plaid.queue(added=[txn("t1", 4.5, today, merchant="Cafe", pending=True),
+                       txn("t2", 16.49, today, merchant="Netflix")])
+    connect(client)
+
+    titles = sorted(p["title"] for _, p in outbox)
+    assert titles == ["$4.50 at Cafe", "Netflix charged $16.49"]  # a subscription keeps its own wording
+    cafe = next(p for _, p in outbox if p["title"] == "$4.50 at Cafe")
+    assert cafe["body"].startswith("Chase ••1234") and cafe["url"] == "/?tab=expenses"
+
+    # The pending charge posting is the same charge: nothing new to say.
+    plaid.queue(added=[txn("t1-posted", 4.5, today, merchant="Cafe", pending_id="t1")])
+    refresh(client)
+    assert len(outbox) == 2
+
+
+def test_a_charge_already_typed_in_is_not_announced(client, plaid, phone, outbox):  # noqa: F811
+    subscribe(client)
+    every_charge(client)
+    today = date.today().isoformat()
+    phone.create("coffee", occurred_on=today, amount_cents=450, merchant="Cafe")
+    plaid.queue(added=[txn("t1", 4.5, today, merchant="BLUE BOTTLE")])
+    assert connect(client)["imported"]["matched"] == 1
+    assert outbox == []
+
+
+def test_every_charge_is_each_persons_own_setting(client, plaid, outbox):  # noqa: F811
+    every_charge(client)
+    assert client.get("/api/notify/prefs", headers=auth(USER_B)).json() == {"every_charge": False}
+    every_charge(client, on=False)
+    assert client.get("/api/notify/prefs").json() == {"every_charge": False}
