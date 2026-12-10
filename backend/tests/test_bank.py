@@ -18,6 +18,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from app import banking
 from app.bank_api import get_plaid
 from app.banking import detect_recurring
 from app.main import app
@@ -53,6 +54,9 @@ class FakePlaid(PlaidClient):
         self.removed_items: list[str] = []
         self.signing_key = ec.generate_private_key(ec.SECP256R1())
         self.item_counter = 0
+        # Every /transactions/sync: the cursor asked with, and the one handed back.
+        self.asked: list[str | None] = []
+        self.handed: list[str] = []
 
     # Link and items
     def link_token_create(self, user_id, **kwargs):
@@ -76,13 +80,22 @@ class FakePlaid(PlaidClient):
             "has_more": has_more,
         })
 
+    def queue_error(self, code):
+        self.pages.append(PlaidError(code, code))
+
     def transactions_sync(self, access_token, cursor, count=250):
         assert access_token.startswith("access-"), "token should be unsealed before use"
+        self.asked.append(cursor)
         if not self.pages:
-            return {"added": [], "modified": [], "removed": [], "accounts": [],
+            page = {"added": [], "modified": [], "removed": [], "accounts": [],
                     "has_more": False, "next_cursor": cursor or "c0"}
-        page = self.pages.pop(0)
-        return {**page, "next_cursor": f"c-{len(self.pages)}-{time.time_ns()}"}
+        else:
+            queued = self.pages.pop(0)
+            if isinstance(queued, PlaidError):
+                raise queued
+            page = {**queued, "next_cursor": f"c-{len(self.pages)}-{time.time_ns()}"}
+        self.handed.append(page["next_cursor"])
+        return page
 
     def transactions_recurring_get(self, access_token):
         if isinstance(self.recurring, PlaidError):
@@ -393,6 +406,108 @@ def test_a_webhook_flags_a_login_that_needs_signing_in_again(client, plaid):
     assert client.get("/api/bank/status").json()["items"][0]["status"] == "login_required"
 
 
+# -- histories too big for one request --------------------------------------------------
+#
+# Vercel stops a request at 60 seconds, and two years of history can take
+# longer than that. A sync stops starting new pages when it's out of time,
+# keeps the page it got to, and the next one carries on from there.
+
+
+def test_a_big_update_comes_in_over_several_requests(client, plaid, phone, monkeypatch):
+    connect(client)  # an ordinary first sync, all in one go
+    monkeypatch.setattr(banking, "SYNC_BUDGET_S", 0)  # from here, time for one page a request
+    plaid.queue(added=[txn("t1", 1.0, "2026-10-01")], has_more=True)
+    plaid.queue(added=[txn("t2", 2.0, "2026-10-02")], has_more=True)
+    plaid.queue(added=[txn("t3", 3.0, "2026-10-03")])
+    hook = {"webhook_type": "TRANSACTIONS", "webhook_code": "SYNC_UPDATES_AVAILABLE", "item_id": "item-pub-1"}
+    assert post_webhook(client, plaid, hook).status_code == 200
+    ledger = live(phone.pull())
+    assert set(ledger) == {"plaid-t1"}
+
+    # The bank was checked moments ago, which usually holds a refresh off - not one that isn't finished.
+    second = client.post("/api/bank/refresh", json={}).json()
+    assert (second["imported"]["added"], second["more"]) == (1, True)
+    third = client.post("/api/bank/refresh", json={}).json()
+    assert (third["imported"]["added"], third["more"]) == (1, False)
+    ledger.update(live(phone.pull()))
+    assert set(ledger) == {"plaid-t1", "plaid-t2", "plaid-t3"}
+
+    # Each request carried on from the page the one before got to.
+    start = plaid.handed[0]
+    assert plaid.asked[1:] == [start, plaid.handed[1], plaid.handed[2]]
+    # All in: refreshes hold off again, and the next update starts where this one ended.
+    assert client.post("/api/bank/refresh", json={}).json()["more"] is False
+    assert len(plaid.asked) == 4
+    refresh(client)
+    assert plaid.asked[4] == plaid.handed[3]
+
+
+def test_connecting_a_bank_with_a_long_history_says_theres_more_to_come(client, plaid, phone, monkeypatch):
+    monkeypatch.setattr(banking, "SYNC_BUDGET_S", 0)
+    plaid.queue(added=[txn("t1", 1.0, "2025-01-01")], has_more=True)
+    plaid.queue(added=[txn("t2", 2.0, "2026-10-01")])
+    first = connect(client)
+    assert (first["imported"]["added"], first["more"]) == (1, True)
+    assert first["item"]["last_synced_at"] is None  # not up to date yet
+    rest = client.post("/api/bank/refresh", json={}).json()
+    assert (rest["imported"]["added"], rest["more"]) == (1, False)
+    assert set(live(phone.pull())) == {"plaid-t1", "plaid-t2"}
+
+
+def test_a_bank_changing_its_data_mid_update_starts_the_update_again(client, plaid, phone, monkeypatch):
+    connect(client)
+    start = plaid.handed[0]
+    monkeypatch.setattr(banking, "SYNC_BUDGET_S", 0)
+    plaid.queue(added=[txn("t1", 1.0, "2026-10-01")], has_more=True)
+    assert refresh(client)["added"] == 1  # one page, then out of time
+
+    plaid.queue_error("TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION")
+    plaid.queue(added=[txn("t1", 1.0, "2026-10-01"), txn("t2", 2.0, "2026-10-02")])  # the whole update again
+    body = client.post("/api/bank/refresh", json={}).json()
+    assert body["more"] is False
+    assert plaid.asked[-2:] == [plaid.handed[1], start]  # carried on, was told to start over, did
+    assert set(live(phone.pull())) == {"plaid-t1", "plaid-t2"}
+
+
+def test_a_slow_webhook_sync_doesnt_hold_up_other_requests(client, plaid):
+    # Plaid's webhook used to run the sync on the server's event loop, so
+    # every other request on that server waited for it - a phone's sync
+    # timed out behind a two-year import.
+    import asyncio
+
+    import httpx
+
+    connect(client)
+    real = plaid.transactions_sync
+
+    def slow(*args, **kwargs):
+        time.sleep(1.0)
+        return real(*args, **kwargs)
+
+    plaid.transactions_sync = slow
+    body = json.dumps({"webhook_type": "TRANSACTIONS", "webhook_code": "SYNC_UPDATES_AVAILABLE",
+                       "item_id": "item-pub-1"}).encode()
+    headers = {"Content-Type": "application/json", "Plaid-Verification": plaid.sign(body)}
+    finished = []
+
+    async def both():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            async def webhook():
+                response = await http.post("/api/bank/webhook", content=body, headers=headers)
+                finished.append(("webhook", response.status_code))
+
+            async def health():
+                await asyncio.sleep(0.2)
+                response = await http.get("/api/health")
+                finished.append(("health", response.status_code))
+
+            await asyncio.gather(webhook(), health())
+
+    asyncio.run(both())
+    assert finished == [("health", 200), ("webhook", 200)]
+
+
 @pytest.mark.parametrize("forgery", ["unsigned", "wrong_key", "too_old", "body_changed"])
 def test_webhooks_plaid_did_not_sign_are_refused(client, plaid, forgery):
     connect(client)
@@ -572,6 +687,34 @@ def test_a_transfer_spotted_when_the_money_arrives_later_is_taken_out(client, pl
     connect(client, public_token="pub-2", institution="Wealthsimple")
     changes = {c["id"]: c for c in phone.pull()}
     assert changes["plaid-out1"]["deleted"] is True
+
+
+def test_a_transfer_whose_both_sides_come_in_one_page_is_taken_out_once(client, plaid, phone):
+    # The money arriving is listed first and finds the charge it came from;
+    # then the charge itself comes round again (posted) in the same page and
+    # reads as a transfer too. That was one delete queued twice: the whole
+    # page was refused, every time, and the bank stopped importing.
+    plaid.queue(added=[etransfer_out("out1", 500.0, "2026-10-10")])
+    connect(client)
+    assert "plaid-out1" in live(phone.pull())
+
+    plaid.queue(added=[deposit_in("in1", 500.0, "2026-10-12"), txn("t1", 9.0, "2026-10-12", merchant="Cafe")],
+                modified=[etransfer_out("out1", 500.0, "2026-10-10")])
+    assert refresh(client)["transfers"] == 1
+    changes = {c["id"]: c for c in phone.pull()}
+    assert changes["plaid-out1"]["deleted"] is True
+    assert "plaid-t1" in live(changes.values())
+
+
+def test_the_same_op_twice_in_one_push_is_applied_once(client, phone):
+    phone.create("e1", amount_cents=500, merchant="Cafe")
+    entry = next(c for c in phone.pull() if c["id"] == "e1")
+    op = {"op_id": "same-op", "entry_id": "e1", "kind": "update", "base_rev": entry["rev"],
+          "fields": {"amount_cents": 600}}
+    response = client.post("/api/sync/push", json={"device_id": "phone", "ops": [op, op]})
+    assert response.status_code == 200, response.text
+    first, second = response.json()["results"]
+    assert first["status"] == "applied" and second == {**first, "duplicate": True}
 
 
 def test_same_amount_in_without_any_sign_of_a_transfer_is_left_alone(client, plaid, phone):

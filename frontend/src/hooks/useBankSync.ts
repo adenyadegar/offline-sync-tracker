@@ -89,7 +89,11 @@ async function runCheck(userId: string, force: boolean): Promise<void> {
     setCheck({ hasBanks });
     if (!hasBanks) return;
     const resort = needsResort(userId);
-    const result = await refreshBanks(force, resort);
+    // A big import arrives over several requests: show each part as it lands.
+    const result = await refreshBanks(force, resort, (round) => {
+      if (changedAnything(round.imported)) void engine.sync();
+      announceBankChange();
+    });
     if (resort) {
       try {
         localStorage.setItem(resortedKey(userId), new Date().toISOString());

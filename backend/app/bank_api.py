@@ -16,8 +16,10 @@ in the Plaid dashboard and point at this app's ``/``.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import time
 from datetime import date, datetime, timedelta
 from typing import Literal
 from typing import Annotated
@@ -43,6 +45,9 @@ from .banking import (
     plaid_recurring,
     seal,
     subscription_streams,
+    sync_deadline,
+    sync_item_step,
+    unfinished,
     sync_item,
     text_key,
     unseal,
@@ -195,12 +200,15 @@ def exchange(
 
     # Plaid is often still fetching history at this point; whatever isn't
     # ready yet comes in by webhook, or on the next refresh.
+    # Two years of history may not fit in this request; ``more`` says to carry on with /refresh.
     imported = None
+    more = False
     try:
-        imported = sync_item(session, plaid, item)
+        imported, done = sync_item_step(session, plaid, item)
+        more = not done
     except PlaidError as exc:
         log.warning("first sync of %s: %s", item_id, exc)
-    return {"item": _item_view(item), "imported": imported}
+    return {"item": _item_view(item), "imported": imported, "more": more}
 
 
 @router.post("/refresh")
@@ -214,22 +222,33 @@ def refresh(
     """Pull in anything new from every connected bank. A failing bank doesn't stop the others.
 
     ``from_start`` re-reads each bank's whole history (see ``sync_item``).
+    ``more`` in the answer means there wasn't time for all of it in one
+    request (two years of history, say): ask again and it carries on.
     """
     totals = {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0, "relinked": 0}
     now = utc_now()
+    deadline = sync_deadline()
+    more = False
+    started = False
     for item in _items(session, user_id):
         if item.status == "revoked":
             continue
-        if not (force or from_start) and item.last_synced_at and _seconds_between(item.last_synced_at, now) < REFRESH_AFTER_S:
+        recent = item.last_synced_at and _seconds_between(item.last_synced_at, now) < REFRESH_AFTER_S
+        if recent and not (force or from_start or unfinished(session, item)):
             continue
+        if started and time.monotonic() >= deadline:
+            more = True  # out of time before this bank: the next request gets to it
+            continue
+        started = True
         try:
-            counts = sync_item(session, plaid, item, from_start=from_start)
+            counts, done = sync_item_step(session, plaid, item, from_start=from_start, deadline=deadline)
         except PlaidError as exc:
             log.warning("refresh of %s: %s", item.item_id, exc)
             continue
+        more = more or not done
         for key, value in counts.items():
             totals[key] += value
-    return {"imported": totals, "items": [_item_view(item) for item in _items(session, user_id)]}
+    return {"imported": totals, "items": [_item_view(item) for item in _items(session, user_id)], "more": more}
 
 
 def _seconds_between(earlier: str, later: str) -> float:
@@ -558,18 +577,31 @@ def remove_leftovers(
     return {"removed": len(ops)}
 
 
+async def _raw_body(request: Request) -> bytes:
+    return await request.body()
+
+
 @router.post("/webhook", include_in_schema=False)
-async def webhook(
+def webhook(
     request: Request,
+    body: Annotated[bytes, Depends(_raw_body)],
     session: SessionDep,
     plaid: Annotated[PlaidClient | None, Depends(get_plaid)],
 ) -> dict:
-    """Plaid saying something changed. No sign-in: it's checked by Plaid's signature instead."""
-    body = await request.body()
+    """Plaid saying something changed. No sign-in: it's checked by Plaid's signature instead.
+
+    Not ``async``: FastAPI runs it on a worker thread, so a long sync doesn't
+    hold up every other request the server is handling meanwhile.
+    """
     if plaid is None or not plaid.verify_webhook(body, request.headers.get("plaid-verification")):
         raise HTTPException(status_code=401, detail="not a verified Plaid webhook")
 
-    payload = await request.json()
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="expected a JSON object")
     item = session.get(BankItem, str(payload.get("item_id", "")))
     if item is None:
         return {"ok": True}  # an Item since removed; nothing to do

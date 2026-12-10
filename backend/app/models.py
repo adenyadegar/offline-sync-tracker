@@ -195,6 +195,25 @@ class CustomSubscription(Base):
     created_at: Mapped[str] = mapped_column(String(32), nullable=False)
 
 
+class SyncProgress(Base):
+    """How far a bank's sync got through an update too big for one request.
+
+    Plaid hands an update out in pages, and the cursor that marks it done goes
+    on the item only once every page is in. Two years of history can take
+    longer than a request may run, so the page reached is kept here as each
+    one lands, and the next sync carries on from it. ``from_cursor`` is where
+    the update began (the item's cursor then): if that has moved on, or Plaid
+    says its data changed mid-update, this is dropped and the update starts over.
+    """
+
+    __tablename__ = "sync_progress"
+
+    item_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    from_cursor: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cursor: Mapped[str] = mapped_column(Text, nullable=False)
+    at: Mapped[str] = mapped_column(String(32), nullable=False)
+
+
 class HiddenSubscription(Base):
     """A found repeating charge someone took off their list: not a subscription
     to them (a bank fee, rent), or one they don't care to see.
