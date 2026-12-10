@@ -82,8 +82,39 @@ export async function call<T>(url: string, method = 'GET', body?: unknown): Prom
 
 export const bankStatus = () => api<BankStatus>('status');
 
-export const refreshBanks = (force = false, fromStart = false) =>
-  api<{ imported: Imported; items: BankItem[] }>('refresh', 'POST', { force, from_start: fromStart });
+export interface Refreshed {
+  imported: Imported;
+  items: BankItem[];
+  /** There wasn't time for everything in one request: asking again carries on. */
+  more?: boolean;
+}
+
+/** The most requests one refresh makes, at about 25 seconds each: two years of history fits easily. */
+export const MAX_REFRESH_ROUNDS = 12;
+
+/**
+ * Ask every connected bank for anything new. A big history (two years, on
+ * connecting) takes the server more than one request, so this keeps asking
+ * while it says there's more, calling `onRound` after each request that
+ * isn't the last, and answers with the totals.
+ */
+export async function refreshBanks(
+  force = false,
+  fromStart = false,
+  onRound?: (round: Refreshed) => void,
+): Promise<Refreshed> {
+  let result = await api<Refreshed>('refresh', 'POST', { force, from_start: fromStart });
+  const imported = { ...result.imported };
+  for (let round = 1; result.more && round < MAX_REFRESH_ROUNDS; round++) {
+    onRound?.(result);
+    // Carrying on: no need to force it, and a re-read from the start is done once, not per round.
+    result = await api<Refreshed>('refresh', 'POST', { force: false, from_start: false });
+    for (const key of Object.keys(imported) as (keyof Imported)[]) {
+      imported[key] = (imported[key] ?? 0) + (result.imported[key] ?? 0);
+    }
+  }
+  return { ...result, imported };
+}
 
 export const disconnectBank = (itemId: string) =>
   api<{ removed: string }>(`items/${encodeURIComponent(itemId)}`, 'DELETE');
@@ -300,7 +331,7 @@ function readPending(): PendingLink | null {
 
 /** What happened when Link closed. */
 export type LinkOutcome =
-  | { status: 'connected'; item: BankItem; imported: Imported | null }
+  | { status: 'connected'; item: BankItem; imported: Imported | null; more?: boolean }
   | { status: 'reconnected' }
   | { status: 'cancelled' };
 
@@ -319,7 +350,7 @@ function runLink(pending: PendingLink, receivedRedirectUri?: string): Promise<Li
               refreshBanks(true).then(() => resolve({ status: 'reconnected' }), reject);
               return;
             }
-            api<{ item: BankItem; imported: Imported | null }>('exchange', 'POST', {
+            api<{ item: BankItem; imported: Imported | null; more?: boolean }>('exchange', 'POST', {
               public_token: publicToken,
               institution: metadata.institution?.name ?? '',
             }).then((result) => resolve({ status: 'connected', ...result }), reject);

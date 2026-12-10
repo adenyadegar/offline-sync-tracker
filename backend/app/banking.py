@@ -36,6 +36,7 @@ import hashlib
 import os
 import re
 import statistics
+import time
 from datetime import date, timedelta
 from typing import Any
 
@@ -49,6 +50,7 @@ from .models import (
     BankTransaction,
     CustomSubscription,
     HiddenSubscription,
+    SyncProgress,
     Entry,
     EntryChange,
     TransferRule,
@@ -431,7 +433,8 @@ def apply_page(
                 continue  # typed in by hand: their amount and date stand
             if transfers.is_transfer_out(txn):
                 op = _delete_imported(session, user_id, link, "pt")
-                if op is not None:
+                # Money arriving earlier in this page may have queued it already.
+                if op is not None and all(o.op_id != op.op_id for o in ops):
                     ops.append(op)
                     counts["transfers"] += 1
                 continue
@@ -617,20 +620,53 @@ def balance_sheet(items: list[BankItem]) -> dict[str, Any]:
     }
 
 
+# Vercel stops a request at 60 seconds. A sync stops starting new pages after
+# this long, keeping its place for the next one; a page of new transactions
+# takes a few seconds at most.
+SYNC_BUDGET_S = 25.0
+
+
+def sync_deadline() -> float:
+    """When a sync starting now should stop taking new pages, as ``time.monotonic()``."""
+    return time.monotonic() + SYNC_BUDGET_S
+
+
 def sync_item(
     session: Session, plaid: PlaidClient, item: BankItem, *, from_start: bool = False
 ) -> dict[str, int]:
-    """Bring one bank login up to date. Records a broken login on the item.
+    """Bring one bank login up to date, or as far as one request has time for
+    (see ``sync_item_step``). The counts of what it did."""
+    return sync_item_step(session, plaid, item, from_start=from_start)[0]
+
+
+def sync_item_step(
+    session: Session,
+    plaid: PlaidClient,
+    item: BankItem,
+    *,
+    from_start: bool = False,
+    deadline: float | None = None,
+) -> tuple[dict[str, int], bool]:
+    """Bring one bank login up to date, as far as there's time for before
+    ``deadline`` (``time.monotonic()``; by default ``SYNC_BUDGET_S`` from now).
+    Records a broken login on the item. Returns the counts, and whether it got
+    to the end: if not, the next sync carries on where it stopped.
 
     ``from_start`` reads the whole history again rather than what's new: known
     transactions make no new entries, but pick up anything the import now does
     differently - a finer category, say.
     """
+    if deadline is None:
+        deadline = sync_deadline()
     totals = {"added": 0, "matched": 0, "updated": 0, "removed": 0, "transfers": 0, "relinked": 0}
     candidates = _Candidates(session, item.user_id)
     access_token = unseal(item.access_token)
-    cursor = None if from_start else item.cursor
-    start_cursor = cursor
+    start_cursor = None if from_start else item.cursor
+    progress = session.get(SyncProgress, item.item_id)
+    if progress is not None and progress.from_cursor != start_cursor:
+        session.delete(progress)  # part of an update that has since been finished or dropped
+        progress = None
+    cursor = progress.cursor if progress is not None else start_cursor
     restarts = 0
     saw_accounts = False
 
@@ -638,10 +674,16 @@ def sync_item(
         try:
             page = plaid.transactions_sync(access_token, cursor)
         except PlaidError as exc:
-            if exc.code == "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION" and restarts < 3:
-                # Plaid's data moved under us: start again from the saved cursor.
+            resuming = progress is not None and cursor == progress.cursor
+            if (exc.code == "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION" or resuming) and restarts < 3:
+                # Plaid's data moved under us (or the page we'd got to is no
+                # longer good): start the update again. Pages already in are
+                # no-ops the second time.
                 restarts += 1
                 cursor = start_cursor
+                if progress is not None:
+                    session.delete(progress)
+                    progress = None
                 continue
             item.status = "login_required" if exc.code in LOGIN_REQUIRED_CODES else "error"
             item.status_detail = exc.message[:500]
@@ -661,20 +703,38 @@ def sync_item(
         cursor = page.get("next_cursor") or cursor
         if not page.get("has_more"):
             break
+        # Keep the place after every page, so even a request cut off mid-page
+        # leaves the next one less to do.
+        if progress is None:
+            progress = SyncProgress(item_id=item.item_id, from_cursor=start_cursor, cursor=cursor, at=utc_now())
+            session.add(progress)
+        else:
+            progress.cursor = cursor
+            progress.at = utc_now()
+        session.commit()
+        if time.monotonic() >= deadline:
+            return totals, False
 
-    # Saved only once every page is in. A run that dies earlier starts over
-    # from the old cursor, and apply_page makes the repeated pages no-ops.
+    # The item's cursor moves only once every page is in.
     if not saw_accounts:
         try:
             _remember_accounts(item, plaid.accounts_get(access_token))
         except PlaidError:
             pass  # balances stay as last seen; transactions are what matter here
+    if progress is not None:
+        session.delete(progress)
     item.cursor = cursor
     item.status = "ok"
     item.status_detail = ""
     item.last_synced_at = utc_now()
     session.commit()
-    return totals
+    return totals, True
+
+
+def unfinished(session: Session, item: BankItem) -> bool:
+    """Whether a sync of this bank stopped partway through an update."""
+    progress = session.get(SyncProgress, item.item_id)
+    return progress is not None and progress.from_cursor == item.cursor
 
 
 # -- subscriptions and other repeating charges ----------------------------------

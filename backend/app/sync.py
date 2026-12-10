@@ -197,11 +197,15 @@ def apply_push(
     # Once an entry conflicts we stop processing later ops for it - they were
     # authored against a version the user is about to reconcile by hand.
     blocked: set[str] = set()
+    # An op already answered in this batch. Its ledger row may not be written
+    # yet, so the lookup below can't be relied on to find it.
+    answered: dict[str, dict[str, Any]] = {}
 
     for op in ops:
-        prior = session.get(AppliedOp, (user_id, op.op_id))
-        if prior is not None:
-            replay = dict(prior.result)
+        earlier = answered.get(op.op_id)
+        prior = None if earlier is not None else session.get(AppliedOp, (user_id, op.op_id))
+        if earlier is not None or prior is not None:
+            replay = dict(earlier if earlier is not None else prior.result)
             replay["duplicate"] = True
             results.append(replay)
             continue
@@ -230,6 +234,7 @@ def apply_push(
         if result["status"] == "conflict":
             blocked.add(op.entry_id)
         if result["status"] in {"applied", "merged", "conflict"}:
+            answered[op.op_id] = result
             # Conflicts go in the ledger too: a retry of the same op must get
             # the same answer rather than be re-judged against a moved target.
             session.add(

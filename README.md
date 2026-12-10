@@ -108,6 +108,11 @@ usual. The rules are in `backend/app/banking.py`:
   transaction a new id; a charge that matches an expense already in the
   ledger from that card (same label and amount, within 3 days) picks that
   entry back up, edits and all, instead of adding it twice.
+- **Big histories come in over several requests.** Vercel stops a request at
+  60 seconds, and two years can take longer. A sync stops taking new pages
+  after 25 seconds and keeps the page it reached (`sync_progress`); the
+  app's refresh asks again while the server says there's `more`, and the
+  next webhook or check carries on from there too.
 - New transactions arrive by Plaid webhook (signature-checked), and the app
   asks for a check when it opens, every 3 minutes while it's open and in
   front, and on pull-to-refresh. When the ledger pulls in a charge the
@@ -257,8 +262,8 @@ python tools/check_all.py      # everything below, in order
 
 | Suite | Count | Covers |
 | --- | --- | --- |
-| `cd backend && pytest` | 143 | the protocol, every conflict path, idempotency, two-device stories, keeping accounts apart, bank import and reconnecting, webhooks, notifications, odd charges, budgets, the wallet's layout, and running under Vercel's telemetry |
-| `cd frontend && npm test` | 56 | the client engine: queueing, restart durability, lost responses, compaction (an undone delete included), resolution; spending pace, search, and matching cards to their expenses |
+| `cd backend && pytest` | 149 | the protocol, every conflict path, idempotency, two-device stories, keeping accounts apart, bank import and reconnecting, webhooks, notifications, odd charges, budgets, the wallet's layout, and running under Vercel's telemetry |
+| `cd frontend && npm test` | 59 | the client engine: queueing, restart durability, lost responses, compaction (an undone delete included), resolution; spending pace, search, and matching cards to their expenses |
 | `python tools/smoke_test.py` | 34 | a real uvicorn process over HTTP: app shell, SPA fallback, SW and manifest headers, asset caching, push/pull |
 | `node tools/browser_check.mjs` | 34 | real Chromium: SW install, installability, offline cold start, conflict resolution end to end |
 

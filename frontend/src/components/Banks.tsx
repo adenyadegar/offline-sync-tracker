@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { engine } from '../engine';
-import { changedAnything } from '../hooks/useBankSync';
+import { changedAnything, checkBanksNow } from '../hooks/useBankSync';
 import {
   announceBankChange,
   bankStatus,
@@ -53,8 +53,9 @@ export function Banks() {
     try {
       const result = await outcome;
       if (result.status === 'connected') {
-        setNote(summarise(result.imported));
+        setNote(result.more ? `${summarise(result.imported)} More history is still coming in.` : summarise(result.imported));
         if (changedAnything(result.imported)) void engine.sync();
+        if (result.more) void checkBanksNow();
       } else if (result.status === 'reconnected') {
         setNote('Signed back in.');
         void engine.sync();
